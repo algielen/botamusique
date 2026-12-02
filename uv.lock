@@ -565,11 +565,11 @@ wheels = [
 
 [[package]]
 name = "opuslib-next"
-version = "1.3.1"
+version = "1.3.2"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/84/8f/5c91b792689a70f3333e3569832c9a1263c3a736b69f81f43c7131494a8a/opuslib_next-1.3.1.tar.gz", hash = "sha256:fa22ed3934d9cf885e0e88fa52b0b0ea9d51895970e288c3831067f7713e1462", size = 28098, upload-time = "2026-08-10T03:13:33.369Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d8/59/74fbda1ada9f96f6f300a0264128b8df132b6729aa4cb4f89155cb3e1e16/opuslib_next-1.3.2.tar.gz", hash = "sha256:e5ecb6d632910364346dcd8199231e40fbcd575e0e61d91852cb0baa6dd0ba7d", size = 28257, upload-time = "2026-11-25T04:06:58.556Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/58/af/037773144edf48fa4920592be2b91ec7cea5f5587fe1926a529e7de24270/opuslib_next-1.3.1-py3-none-any.whl", hash = "sha256:26a3eb057269bcafdcd363fbd2bae61a35ebe033cc91d264d54d408fe9fca0f6", size = 19499, upload-time = "2026-08-10T03:13:32.512Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/ea/1ef80a1a9d558edb7f21069143ab83153f0fc786dc2058e3840752753301/opuslib_next-1.3.2-py3-none-any.whl", hash = "sha256:16101a2337479cf33a190dbe76637c9cd635ba45ed0d318ffb06016f023ee129", size = 19582, upload-time = "2026-11-25T04:06:57.739Z" },
 ]
 
 [[package]]
