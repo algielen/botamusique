@@ -167,7 +167,7 @@ A Flask app served on a daemon thread. `WebInterface` (in `src/botamusique/inter
 
 ### pymumble (`src/pymumble_py3/`)
 
-Vendored fork of the pymumble library. Contains the Mumble protocol implementation (protobuf, CELT/Opus audio, crypto). Tests live in `tests/`.
+Fork of the pymumble library (https://github.com/azlux/pymumble), now fully integrated in the codebase and should be maintained. Contains the Mumble protocol implementation (protobuf, CELT/Opus audio, crypto). Tests live in `tests/`.
 
 #### Protobuf regeneration
 

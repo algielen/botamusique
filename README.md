@@ -254,6 +254,8 @@ If you ran into some problems in using the bot, or discovered bugs and want to t
 
 ### Protobuf / pymumble
 
+`src/pymumble_py3/` is a fork of [pymumble](https://github.com/azlux/pymumble) (MIT, Copyright (c) 2015 azlux), fully integrated in this codebase and maintained here.
+
 The Mumble protocol messages are defined in `.proto` files vendored inside `src/pymumble_py3/`:
 
 - `Mumble.proto` — main TCP protocol (upstream: [`mumble-voip/mumble src/Mumble.proto`](https://github.com/mumble-voip/mumble/blob/master/src/Mumble.proto))
