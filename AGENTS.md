@@ -157,9 +157,9 @@ Items go through states: `pending → validated → yes` (or `failed`). `MusicCa
 
 `BasePlaylist` is a Python `list` subclass with a `current_index`. Concrete implementations: `OneshotPlaylist`, `RepeatPlaylist`, `RandomPlaylist`, `AutoPlaylist`. Mode can be changed at runtime; `get_playlist()` converts between modes.
 
-### Web interface (`src/botamusique/interface.py`)
+### Web interface (`src/botamusique/interface.py`, `src/botamusique/web_auth.py`)
 
-A Flask app served on a daemon thread. Holds a module-level `_bot` reference set via `set_bot(bot)`, called from `start_web_interface(addr, port, bot)` in `src/botamusique/main.py`. Supports reverse-proxy deployment via `X-Script-Name` / `X-Scheme` / `X-Real-IP` headers (`ReverseProxied` middleware).
+A Flask app served on a daemon thread. `WebInterface` (in `src/botamusique/interface.py`) is instantiated with the `MumbleBot` in `start_web_interface(addr, port, bot)` in `src/botamusique/main.py` and owns the bot reference (`self.bot`), the Flask app/blueprint, and the authenticator — no module-level mutable state. Routes are registered in `WebInterface._register_routes()`, wrapped with `self.auth.requires_auth(...)`; the current username is per-request state on `flask.g`, read via `web_auth.current_user()`. Authentication (password/token methods, bad-attempt counting, IP bans) lives in `WebAuthenticator` in `src/botamusique/web_auth.py`. Supports reverse-proxy deployment via `X-Script-Name` / `X-Scheme` / `X-Real-IP` headers (`ReverseProxied` middleware).
 
 ### Translation (`src/botamusique/constants.py`)
 
@@ -167,7 +167,7 @@ A Flask app served on a daemon thread. Holds a module-level `_bot` reference set
 
 ### pymumble (`src/pymumble_py3/`)
 
-Vendored fork of the pymumble library. Contains the Mumble protocol implementation (protobuf, CELT/Opus audio, crypto). Tests live in `tests/`.
+Fork of the pymumble library (https://github.com/azlux/pymumble), now fully integrated in the codebase and should be maintained. Contains the Mumble protocol implementation (protobuf, CELT/Opus audio, crypto). Tests live in `tests/`.
 
 #### Protobuf regeneration
 
@@ -197,7 +197,7 @@ uv run --with grpcio-tools python -m grpc_tools.protoc \
 
 ## Key Conventions
 
-- **State ownership**: `MumbleBot` is the central owner of runtime state (`config`, `db`, `music_db`, `cache`, `playlist`, `music_folder`). Runtime dependencies are passed explicitly; command and web modules also maintain some module-level state.
+- **State ownership**: `MumbleBot` is the central owner of runtime state (`config`, `db`, `music_db`, `cache`, `playlist`, `music_folder`). Runtime dependencies are passed explicitly; the web module is a `WebInterface` instance holding its bot reference, and the command module also maintains some module-level state.
 - **Config reading**: `bot.config.get(section, key)` / `bot.config.getboolean(...)`. The settings DB (`bot.db`) overrides config for user-changeable runtime settings (volume, ducking thresholds, etc.).
 - **`MusicCache` as item factory**: Construct items via `cache.get_item(type=..., ...)` or `cache.get_cached_wrapper_from_scrap(...)` rather than directly calling item constructors, so the cache stays consistent.
 - **Playlist / bot wiring**: `BasePlaylist` is created before `MumbleBot` with `send_channel_msg=None`, then wired after: `playlist.send_channel_msg = bot.send_channel_msg`.

@@ -13,7 +13,7 @@ from botamusique.media.item import ValidationFailedError
 SendMsgCallback = Callable[[str], None]
 
 
-def get_playlist(mode: str, cache: MusicCache, settings_db: SettingsDatabase, music_db: MusicDatabase, config: ConfigParser, send_channel_msg: SendMsgCallback, _list: 'BasePlaylist | None' = None, _index: int | None = None) -> 'BasePlaylist':
+def get_playlist(mode: str, cache: MusicCache, settings_db: SettingsDatabase, music_db: MusicDatabase, config: ConfigParser, send_channel_msg: SendMsgCallback | None, _list: 'BasePlaylist | None' = None, _index: int | None = None) -> 'BasePlaylist':
     index = -1
     if _list and _index is None:
         index = _list.current_index

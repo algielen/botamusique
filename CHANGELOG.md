@@ -4,6 +4,18 @@ All notable changes to this fork of [azlux/botamusique](https://github.com/azlux
 The fork point is upstream commit `2760a14` (2024-05-14); the first fork release is 8.0.0.
 Versions correspond to the git tags; the current version is aligned with `version` in `pyproject.toml`.
 
+## [v8.10.0] - 2026-12-05
+
+- New `!list` (alias `!ls`) chat command showing available folders and files in two sections with continuous numbering, so `!sl` works on both.
+- `!listfile` gains aliases `!lf` and `!lsf`. `!listfolder` is renamed to `!listdir` (aliases `!ld`, `!lsd`); `!listfolder` keeps working as an alias.
+- `!listdir` and `!list` populate the `!sl` shortlist: selecting a folder adds all indexed music beneath it, like `!file <folder>`.
+- `!listdir` collapses chains where a folder's only content is a single subfolder (e.g. `Marty Robbins` shows as `Marty Robbins/Gunfighter Ballads And Trail Songs  Vols. 1 & 2`), and subfolders are always displayed as `parent/subfolder`.
+- New `!next` alias for `!skip`.
+- **Behavior change:** the optional `[pattern]` of `!list`, `!listdir`, `!listfile` and `!filematch` is matched as a literal case-sensitive substring by default. To allow regular expressions (e.g. `!listdir ^Jazz`), set `allow_user_regex = True` in the `[bot]` section of `configuration.ini`. User-supplied patterns are limited to 512 characters and matched with a 5-second timeout to prevent denial of service.
+- Security hardening: file titles, paths, tags, URLs, usernames and user parameters are HTML-escaped in all bot chat output; the web playlist renders artist/path via text content instead of `innerHTML`; web/API inputs (URLs, indexes, volumes, ranges, actions) are validated with 400 responses instead of unhandled 500s.
+- Fix `MumbleBot.myself` property infinite recursion that crashed startup.
+- Dependency updates (httpx, idna, opuslib-next, pycryptodome, ty, regex added for match timeouts).
+
 ## [v8.9.12] - 2026-11-24
 
 - Dependency updates (certifi 2026.11.20, yt-dlp 2026.11.23, pycryptodome 4.6.0, charset-normalizer, packaging, ty).

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 import audioop
+from html import escape
 import logging
 import logging.handlers
 import math
@@ -46,11 +47,20 @@ from pymumble_py3.pymumble_constants import (
 
 
 class MumbleBot:
-    version = 'git'
+    version = "git"
 
-    def __init__(self, args: Namespace, config: ConfigParser, settings_db: SettingsDatabase,
-                 music_db: MusicDatabase, cache: MusicCache, playlist: BasePlaylist,
-                 music_folder: str, settings_db_path: str, music_db_path: str) -> None:
+    def __init__(
+        self,
+        args: Namespace,
+        config: ConfigParser,
+        settings_db: SettingsDatabase,
+        music_db: MusicDatabase,
+        cache: MusicCache,
+        playlist: BasePlaylist,
+        music_folder: str,
+        settings_db_path: str,
+        music_db_path: str,
+    ) -> None:
         self.log = logging.getLogger("bot")
         self.log.info(f"bot: botamusique version {self.get_version()}, starting...")
         signal.signal(signal.SIGINT, self.ctrl_caught)
@@ -65,7 +75,7 @@ class MumbleBot:
         self.settings_db_path = settings_db_path
         self.music_db_path = music_db_path
 
-        self.stereo = self.config.getboolean('bot', 'stereo')
+        self.stereo = self.config.getboolean("bot", "stereo")
 
         if args.channel:
             self.channel = args.channel
@@ -124,7 +134,7 @@ class MumbleBot:
             tokens = args.tokens
         else:
             tokens = self.config.get("server", "tokens")
-            tokens = tokens.split(',')
+            tokens = tokens.split(",")
 
         if args.user:
             self.username = args.user
@@ -136,13 +146,25 @@ class MumbleBot:
         else:
             self.bandwidth = self.config.getint("bot", "bandwidth")
 
-        self.mumble = Mumble(host, user=self.username, port=port, password=password, tokens=tokens,
-                                      stereo=self.stereo,
-                                      debug=self.config.getboolean('debug', 'mumble_connection'),
-                                      certfile=certificate)
-        self.mumble.callbacks.set_callback(PYMUMBLE_CLBK_TEXTMESSAGERECEIVED, self.message_received)
-        self.mumble.callbacks.set_callback(PYMUMBLE_CLBK_PERMISSIONDENIED, self.permission_denied)
-        self.mumble.callbacks.set_callback(PYMUMBLE_CLBK_PERMISSIONQUERY, self.permission_query_received)
+        self.mumble = Mumble(
+            host,
+            user=self.username,
+            port=port,
+            password=password,
+            tokens=tokens,
+            stereo=self.stereo,
+            debug=self.config.getboolean("debug", "mumble_connection"),
+            certfile=certificate,
+        )
+        self.mumble.callbacks.set_callback(
+            PYMUMBLE_CLBK_TEXTMESSAGERECEIVED, self.message_received
+        )
+        self.mumble.callbacks.set_callback(
+            PYMUMBLE_CLBK_PERMISSIONDENIED, self.permission_denied
+        )
+        self.mumble.callbacks.set_callback(
+            PYMUMBLE_CLBK_PERMISSIONQUERY, self.permission_query_received
+        )
 
         self.mumble.set_codec_profile("audio")
         self.mumble.start()  # start the mumble thread
@@ -153,24 +175,24 @@ class MumbleBot:
 
         self.set_comment()
         self.set_avatar()
-        self.mumble.users.myself.unmute()  # by sure the user is not muted
+        self.myself.unmute()  # by sure the user is not muted
         self.join_channel()
         self.mumble.set_bandwidth(self.bandwidth)
         self.check_channel_permissions()
 
         bots = self.config.get("bot", "when_nobody_in_channel_ignore", fallback="")
-        self.bots = set(bots.split(','))
+        self.bots = set(bots.split(","))
         self._user_in_channel = self.get_user_count_in_channel()
 
         # ====== Volume ======
         self.volume_helper = util.VolumeHelper()
 
-        max_vol = self.config.getfloat('bot', 'max_volume')
-        if self.db.has_option('bot', 'max_volume'):
-            max_vol = self.db.getfloat('bot', 'max_volume')
-        _volume = self.config.getfloat('bot', 'volume')
-        if self.db.has_option('bot', 'volume'):
-            _volume = self.db.getfloat('bot', 'volume')
+        max_vol = self.config.getfloat("bot", "max_volume")
+        if self.db.has_option("bot", "max_volume"):
+            max_vol = self.db.getfloat("bot", "max_volume")
+        _volume = self.config.getfloat("bot", "volume")
+        if self.db.has_option("bot", "volume"):
+            _volume = self.db.getfloat("bot", "volume")
         _volume = min(_volume, max_vol)
         self.volume_helper.set_volume(_volume)
 
@@ -181,40 +203,64 @@ class MumbleBot:
 
         self._ducking_volume = 0
         _ducking_volume = self.config.getfloat("bot", "ducking_volume")
-        _ducking_volume = self.db.getfloat("bot", "ducking_volume", fallback=_ducking_volume)
+        _ducking_volume = self.db.getfloat(
+            "bot", "ducking_volume", fallback=_ducking_volume
+        )
         self.volume_helper.set_ducking_volume(_ducking_volume)
 
         self.ducking_threshold = self.config.getfloat("bot", "ducking_threshold")
-        self.ducking_threshold = self.db.getfloat("bot", "ducking_threshold", fallback=self.ducking_threshold)
+        self.ducking_threshold = self.db.getfloat(
+            "bot", "ducking_threshold", fallback=self.ducking_threshold
+        )
 
-        if not self.db.has_option("bot", "ducking") and self.config.getboolean("bot", "ducking") \
-                or self.config.getboolean("bot", "ducking"):
+        if (
+            not self.db.has_option("bot", "ducking")
+            and self.config.getboolean("bot", "ducking")
+            or self.config.getboolean("bot", "ducking")
+        ):
             self.is_ducking = True
-            self.mumble.callbacks.set_callback(PYMUMBLE_CLBK_SOUNDRECEIVED,
-                                               self.ducking_sound_received)
+            self.mumble.callbacks.set_callback(
+                PYMUMBLE_CLBK_SOUNDRECEIVED, self.ducking_sound_received
+            )
             self.mumble.set_receive_sound(True)
 
-        assert self.config.get("bot", "when_nobody_in_channel") in ['pause', 'pause_resume', 'stop', 'nothing', ''], \
-            "Unknown action for when_nobody_in_channel"
+        assert self.config.get("bot", "when_nobody_in_channel") in [
+            "pause",
+            "pause_resume",
+            "stop",
+            "nothing",
+            "",
+        ], "Unknown action for when_nobody_in_channel"
 
-        if self.config.get("bot", "when_nobody_in_channel") in ['pause', 'pause_resume', 'stop']:
-            user_change_callback = \
-                lambda user, action: threading.Thread(target=self.users_changed,
-                                                      args=(user, action), daemon=True).start()
-            self.mumble.callbacks.set_callback(PYMUMBLE_CLBK_USERREMOVED, user_change_callback)
-            self.mumble.callbacks.set_callback(PYMUMBLE_CLBK_USERUPDATED, user_change_callback)
+        if self.config.get("bot", "when_nobody_in_channel") in [
+            "pause",
+            "pause_resume",
+            "stop",
+        ]:
+            user_change_callback = lambda user, action: threading.Thread(
+                target=self.users_changed, args=(user, action), daemon=True
+            ).start()
+            self.mumble.callbacks.set_callback(
+                PYMUMBLE_CLBK_USERREMOVED, user_change_callback
+            )
+            self.mumble.callbacks.set_callback(
+                PYMUMBLE_CLBK_USERUPDATED, user_change_callback
+            )
 
         # Debug use
-        self._loop_status = 'Idle'
+        self._loop_status = "Idle"
         self._display_rms = False
         self._max_rms = 0
 
-        self.redirect_ffmpeg_log = self.config.getboolean('debug', 'redirect_ffmpeg_log')
+        self.redirect_ffmpeg_log = self.config.getboolean(
+            "debug", "redirect_ffmpeg_log"
+        )
 
     # Set the CTRL+C shortcut
     def ctrl_caught(self, signal: int, frame: types.FrameType | None) -> None:
         self.log.info(
-            "\nSIGINT caught, quitting, {} more to kill".format(2 - self.nb_exit))
+            "\nSIGINT caught, quitting, {} more to kill".format(2 - self.nb_exit)
+        )
 
         if self.nb_exit > 1:
             self.log.info("Forced Quit")
@@ -229,33 +275,42 @@ class MumbleBot:
         else:
             return util.get_snapshot_version()
 
-    def register_command(self, cmd: str, handle: Callable[..., None], no_partial_match: bool = False, access_outside_channel: bool = False, admin: bool = False) -> None:
+    def register_command(
+        self,
+        cmd: str,
+        handle: Callable[..., None],
+        no_partial_match: bool = False,
+        access_outside_channel: bool = False,
+        admin: bool = False,
+    ) -> None:
         cmds = cmd.split(",")
         for command in cmds:
             command = command.strip()
             if command:
-                self.cmd_handle[command] = {'handle': handle,
-                                            'partial_match': not no_partial_match,
-                                            'access_outside_channel': access_outside_channel,
-                                            'admin': admin}
+                self.cmd_handle[command] = {
+                    "handle": handle,
+                    "partial_match": not no_partial_match,
+                    "access_outside_channel": access_outside_channel,
+                    "admin": admin,
+                }
                 self.log.debug("bot: command added: " + command)
 
     def set_comment(self) -> None:
-        self.mumble.users.myself.comment(self.config.get('bot', 'comment'))
+        self.myself.comment(self.config.get("bot", "comment"))
 
     def set_avatar(self) -> None:
-        avatar_path = self.config.get('bot', 'avatar')
+        avatar_path = self.config.get("bot", "avatar")
 
         if avatar_path:
-            with open(avatar_path, 'rb') as avatar_file:
-                self.mumble.users.myself.texture(avatar_file.read())
+            with open(avatar_path, "rb") as avatar_file:
+                self.myself.texture(avatar_file.read())
         else:
-            self.mumble.users.myself.texture(b'')
+            self.myself.texture(b"")
 
     def join_channel(self) -> None:
         if self.channel:
-            if '/' in self.channel:
-                self.mumble.channels.find_by_tree(self.channel.split('/')).move_in()
+            if "/" in self.channel:
+                self.mumble.channels.find_by_tree(self.channel.split("/")).move_in()
             else:
                 self.mumble.channels.find_by_name(self.channel).move_in()
 
@@ -269,11 +324,11 @@ class MumbleBot:
         Logs a warning and sends a channel message for each missing permission.
         This is called once after joining the channel on startup.
         """
-        channel = self.mumble.channels[self.mumble.users.myself['channel_id']]
+        channel = self.mumble.channels[self.myself["channel_id"]]
         if channel.permissions is None:
             self.log.warning(
                 "bot: could not verify channel permissions — no PermissionQuery received for channel '%s'",
-                channel.get('name', channel['channel_id'])
+                channel.get("name", channel["channel_id"]),
             )
             return
 
@@ -282,9 +337,11 @@ class MumbleBot:
             MUMBLE_PERM_SPEAK: "Speak",
             MUMBLE_PERM_TEXTMESSAGE: "TextMessage",
         }
-        missing = [name for perm, name in required.items() if not channel.has_permission(perm)]
+        missing = [
+            name for perm, name in required.items() if not channel.has_permission(perm)
+        ]
         if missing:
-            channel_name = channel.get('name', str(channel['channel_id']))
+            channel_name = channel.get("name", str(channel["channel_id"]))
             warning = (
                 f"bot: missing permissions in channel '{channel_name}': "
                 + ", ".join(missing)
@@ -301,7 +358,7 @@ class MumbleBot:
         else:
             self.log.info(
                 "bot: permission check passed for channel '%s'",
-                channel.get('name', channel['channel_id'])
+                channel.get("name", channel["channel_id"]),
             )
 
     def permission_denied(self, message: Any) -> None:
@@ -309,21 +366,36 @@ class MumbleBot:
         deny_type = self.mumble.denial_type(message.type)
         if deny_type == "Permission":
             channel_name = ""
-            if message.HasField("channel_id") and message.channel_id in self.mumble.channels:
+            if (
+                message.HasField("channel_id")
+                and message.channel_id in self.mumble.channels
+            ):
                 channel_name = f" in channel '{self.mumble.channels[message.channel_id].get('name', message.channel_id)}'"
             self.log.warning(
                 "bot: permission denied%s — the bot lacks a required ACL permission.",
                 channel_name,
             )
         else:
-            self.log.warning("bot: action denied by server (reason: %s): %s", deny_type, message.reason)
+            self.log.warning(
+                "bot: action denied by server (reason: %s): %s",
+                deny_type,
+                message.reason,
+            )
+
+    @property
+    def myself(self) -> Any:
+        """The bot's own user object; only available once connected."""
+        myself = self.mumble.users.myself
+        if myself is None:
+            raise RuntimeError("bot is not connected to a mumble server")
+        return myself
 
     def permission_query_received(self, channel: Any, permissions: int) -> None:
         """Called by pymumble when the server sends updated permissions for a channel."""
-        if self.mumble.users.myself is None: # we don't know yet
+        if self.mumble.users.myself is None:  # we don't know yet
             return
-        own_channel_id = self.mumble.users.myself.get('channel_id')
-        if own_channel_id is not None and channel['channel_id'] == own_channel_id:
+        own_channel_id = self.mumble.users.myself.get("channel_id")
+        if own_channel_id is not None and channel["channel_id"] == own_channel_id:
             # Permissions for our current channel were updated — re-check.
             self.check_channel_permissions()
 
@@ -334,44 +406,50 @@ class MumbleBot:
     # All text send to the chat is analysed by this function
     def message_received(self, text: Any) -> None:
         raw_message = text.message.strip()
-        message = re.sub(r'<.*?>', '', raw_message)
+        message = re.sub(r"<.*?>", "", raw_message)
         if text.actor == 0:
             # Some server will send a welcome message to the bot once connected.
             # It doesn't have a valid "actor". Simply ignore it here.
             return
 
-        user = self.mumble.users[text.actor]['name']
+        user = self.mumble.users[text.actor]["name"]
 
-        if self.config.getboolean('commands', 'split_username_at_space'):
+        if self.config.getboolean("commands", "split_username_at_space"):
             user = user.split()[0]
 
-        command_symbols = self.config.get('commands', 'command_symbol')
-        if match := re.match(fr'^[{re.escape(command_symbols)}](?P<command>\S+)(?:\s(?P<argument>.*))?', message):
+        command_symbols = self.config.get("commands", "command_symbol")
+        if match := re.match(
+            rf"^[{re.escape(command_symbols)}](?P<command>\S+)(?:\s(?P<argument>.*))?",
+            message,
+        ):
             command = match.group("command").lower()
             argument = match.group("argument") or ""
 
             if not command:
                 return
 
-            self.log.info(f'bot: received command "{command}" with arguments "{argument}" from {user}')
+            self.log.info(
+                f'bot: received command "{command}" with arguments "{argument}" from {user}'
+            )
 
             # Anti stupid guy function
-            if not self.is_admin(user) and not self.config.getboolean('bot', 'allow_private_message') and text.session:
-                self.mumble.users[text.actor].send_text_message(
-                    tr('pm_not_allowed'))
+            if (
+                not self.is_admin(user)
+                and not self.config.getboolean("bot", "allow_private_message")
+                and text.session
+            ):
+                self.mumble.users[text.actor].send_text_message(tr("pm_not_allowed"))
                 return
 
             for i in self.db.items("user_ban"):
                 if user.lower() == i[0]:
-                    self.mumble.users[text.actor].send_text_message(
-                        tr('user_ban'))
+                    self.mumble.users[text.actor].send_text_message(tr("user_ban"))
                     return
 
             if not self.is_admin(user) and argument:
                 input_url = util.get_url_from_input(argument)
-                if input_url and self.db.has_option('url_ban', input_url):
-                    self.mumble.users[text.actor].send_text_message(
-                        tr('url_ban'))
+                if input_url and self.db.has_option("url_ban", input_url):
+                    self.mumble.users[text.actor].send_text_message(tr("url_ban"))
                     return
 
             command_exc = ""
@@ -383,53 +461,75 @@ class MumbleBot:
                     cmds = self.cmd_handle.keys()
                     matches = []
                     for cmd in cmds:
-                        if cmd.startswith(command) and self.cmd_handle[cmd]['partial_match']:
+                        if (
+                            cmd.startswith(command)
+                            and self.cmd_handle[cmd]["partial_match"]
+                        ):
                             matches.append(cmd)
 
                     if len(matches) == 1:
-                        self.log.info("bot: {:s} matches {:s}".format(command, matches[0]))
+                        self.log.info(
+                            "bot: {:s} matches {:s}".format(command, matches[0])
+                        )
                         command_exc = matches[0]
 
                     elif len(matches) > 1:
                         self.mumble.users[text.actor].send_text_message(
-                            tr('which_command', commands="<br>".join(matches)))
+                            tr("which_command", commands="<br>".join(matches))
+                        )
                         return
                     else:
                         self.mumble.users[text.actor].send_text_message(
-                            tr('bad_command', command=command))
+                            tr("bad_command", command=escape(command))
+                        )
                         return
 
-                if self.cmd_handle[command_exc]['admin'] and not self.is_admin(user):
-                    self.mumble.users[text.actor].send_text_message(tr('not_admin'))
+                if self.cmd_handle[command_exc]["admin"] and not self.is_admin(user):
+                    self.mumble.users[text.actor].send_text_message(tr("not_admin"))
                     return
 
-                if not self.cmd_handle[command_exc]['access_outside_channel'] \
-                        and not self.is_admin(user) \
-                        and not self.config.getboolean('bot', 'allow_other_channel_message') \
-                        and self.mumble.users[text.actor]['channel_id'] != self.mumble.users.myself['channel_id']:
+                if (
+                    not self.cmd_handle[command_exc]["access_outside_channel"]
+                    and not self.is_admin(user)
+                    and not self.config.getboolean("bot", "allow_other_channel_message")
+                    and self.mumble.users[text.actor]["channel_id"]
+                    != self.myself["channel_id"]
+                ):
                     self.mumble.users[text.actor].send_text_message(
-                        tr('not_in_my_channel'))
+                        tr("not_in_my_channel")
+                    )
                     return
 
-                self.cmd_handle[command_exc]['handle'](self, user, text, command_exc, argument)
+                self.cmd_handle[command_exc]["handle"](
+                    self, user, text, command_exc, argument
+                )
             except:
                 error_traceback = traceback.format_exc()
                 error = error_traceback.rstrip().split("\n")[-1]
-                self.log.error(f"bot: command {command_exc} failed with error: {error_traceback}\n")
-                self.send_msg(tr('error_executing_command', command=command_exc, error=error), text)
+                self.log.error(
+                    f"bot: command {command_exc} failed with error: {error_traceback}\n"
+                )
+                self.send_msg(
+                    tr(
+                        "error_executing_command",
+                        command=command_exc,
+                        error=escape(str(error)),
+                    ),
+                    text,
+                )
 
     def send_msg(self, msg: str, text: Any) -> None:
-        msg = msg.encode('utf-8', 'ignore').decode('utf-8')
+        msg = msg.encode("utf-8", "ignore").decode("utf-8")
         # text if the object message, contain information if direct message or channel message
         self.mumble.users[text.actor].send_text_message(msg)
 
     def send_channel_msg(self, msg: str) -> None:
-        msg = msg.encode('utf-8', 'ignore').decode('utf-8')
-        own_channel = self.mumble.channels[self.mumble.users.myself['channel_id']]
+        msg = msg.encode("utf-8", "ignore").decode("utf-8")
+        own_channel = self.mumble.channels[self.myself["channel_id"]]
         own_channel.send_text_message(msg)
 
     def is_admin(self, user: str) -> bool:
-        list_admin = self.config.get('bot', 'admin').rstrip().split(';')
+        list_admin = self.config.get("bot", "admin").rstrip().split(";")
         if user in list_admin:
             return True
         else:
@@ -441,7 +541,7 @@ class MumbleBot:
 
     def get_user_count_in_channel(self) -> int:
         # Get the channel, based on the channel id
-        own_channel = self.mumble.channels[self.mumble.users.myself['channel_id']]
+        own_channel = self.mumble.channels[self.myself["channel_id"]]
 
         # Build set of unique usernames
         users = set([user.get_property("name") for user in own_channel.get_users()])
@@ -460,15 +560,18 @@ class MumbleBot:
         if user_count > self._user_in_channel and user_count == 2:
             if self.config.get("bot", "when_nobody_in_channel") == "pause_resume":
                 self.resume()
-            elif self.config.get("bot", "when_nobody_in_channel") == "pause" and self.is_pause:
+            elif (
+                self.config.get("bot", "when_nobody_in_channel") == "pause"
+                and self.is_pause
+            ):
                 self.send_channel_msg(tr("auto_paused"))
         elif user_count == 1 and len(self.playlist) != 0:
             # if the bot is the only user left in the channel and the playlist isn't empty
             if self.config.get("bot", "when_nobody_in_channel") == "stop":
-                self.log.info('bot: No user in my channel. Stop music now.')
+                self.log.info("bot: No user in my channel. Stop music now.")
                 self.clear()
             else:
-                self.log.info('bot: No user in my channel. Pause music now.')
+                self.log.info("bot: No user in my channel. Pause music now.")
                 self.pause()
 
         self._user_in_channel = user_count
@@ -477,17 +580,19 @@ class MumbleBot:
     #   Launch and Download
     # =======================
 
-    def launch_music(self, music_wrapper: CachedItemWrapper, start_from: float = 0) -> None:
+    def launch_music(
+        self, music_wrapper: CachedItemWrapper, start_from: float = 0
+    ) -> None:
         assert music_wrapper.is_ready()
 
         uri = music_wrapper.uri()
 
         self.log.info("bot: play music " + music_wrapper.format_debug_string())
 
-        if self.config.getboolean('bot', 'announce_current_music'):
+        if self.config.getboolean("bot", "announce_current_music"):
             self.send_channel_msg(music_wrapper.format_current_playing())
 
-        if self.config.getboolean('debug', 'ffmpeg'):
+        if self.config.getboolean("debug", "ffmpeg"):
             ffmpeg_debug = "debug"
         else:
             ffmpeg_debug = "warning"
@@ -498,8 +603,8 @@ class MumbleBot:
         source = None
         options = {}
         item = music_wrapper.item()
-        if item.type in ('file', 'url'):
-            if item.type == 'file':
+        if item.type in ("file", "url"):
+            if item.type == "file":
                 store, name = LocalFiles(self.music_folder), item.path
             else:
                 store, name = cache_location(self.cache.tmp_folder, item.path)
@@ -507,15 +612,34 @@ class MumbleBot:
             input_path, options = subprocess_input(source)
             uri = input_path or uri
 
-        command = ("ffmpeg", '-v', ffmpeg_debug, '-nostdin', '-i',
-                   uri, '-ss', f"{start_from:f}", '-ac', str(channels), '-f', 's16le', '-ar', '48000', '-')
+        command = (
+            "ffmpeg",
+            "-v",
+            ffmpeg_debug,
+            "-nostdin",
+            "-i",
+            uri,
+            "-ss",
+            f"{start_from:f}",
+            "-ac",
+            str(channels),
+            "-f",
+            "s16le",
+            "-ar",
+            "48000",
+            "-",
+        )
         self.log.debug("bot: execute ffmpeg command: " + " ".join(command))
 
         self._stderr_queue = queue.Queue()
         try:
-            self.thread = sp.Popen(command, stdout=sp.PIPE,
-                                   stderr=sp.PIPE if self.redirect_ffmpeg_log else None,
-                                   bufsize=self.pcm_buffer_size, **options)
+            self.thread = sp.Popen(
+                command,
+                stdout=sp.PIPE,
+                stderr=sp.PIPE if self.redirect_ffmpeg_log else None,
+                bufsize=self.pcm_buffer_size,
+                **options,
+            )
         except BaseException:
             if source:
                 source.close()
@@ -527,14 +651,20 @@ class MumbleBot:
                     proc.wait()
                 finally:
                     stream.close()
-            threading.Thread(target=release_input, args=(self.thread, source), daemon=True).start()
+
+            threading.Thread(
+                target=release_input, args=(self.thread, source), daemon=True
+            ).start()
         if self.redirect_ffmpeg_log:
-            th = threading.Thread(target=self._drain_stderr, args=(self.thread,), daemon=True)
+            th = threading.Thread(
+                target=self._drain_stderr, args=(self.thread,), daemon=True
+            )
             th.start()
 
     def _drain_stderr(self, proc: sp.Popen) -> None:
-        for line in proc.stderr:
-            self._stderr_queue.put(line.decode(errors='replace'))
+        if proc.stderr is not None:
+            for line in proc.stderr:
+                self._stderr_queue.put(line.decode(errors="replace"))
 
     def async_download_next(self) -> None:
         # Function start if the next music isn't ready
@@ -556,8 +686,11 @@ class MumbleBot:
 
     def async_download(self, item: CachedItemWrapper) -> threading.Thread:
         th = threading.Thread(
-            target=self._download, name="Prepare-" + item.id[:7], args=(item,))
-        self.log.info(f"bot: start preparing item in thread: {item.format_debug_string()}")
+            target=self._download, name="Prepare-" + item.id[:7], args=(item,)
+        )
+        self.log.info(
+            f"bot: start preparing item in thread: {item.format_debug_string()}"
+        )
         th.daemon = True
         th.start()
         return th
@@ -566,8 +699,7 @@ class MumbleBot:
         if not item.is_ready():
             self.log.info("bot: current music isn't ready, start downloading.")
             self.async_download(item)
-            self.send_channel_msg(
-                tr('download_in_progress', item=item.format_title()))
+            self.send_channel_msg(tr("download_in_progress", item=item.format_title()))
 
     def _download(self, item: CachedItemWrapper) -> bool:
         ver = item.version
@@ -597,22 +729,30 @@ class MumbleBot:
     # Main loop of the Bot
     def loop(self) -> None:
         while not self.exit and self.mumble.is_alive():
-
-            while self.thread and self.mumble.sound_output.get_buffer_size() > 0.5 and not self.exit:
+            while (
+                self.thread
+                and self.mumble.sound_output.get_buffer_size() > 0.5
+                and not self.exit
+            ):
                 # If the buffer isn't empty, I cannot send new music part, so I wait
-                self._loop_status = f'Wait for buffer {self.mumble.sound_output.get_buffer_size():.3f}'
+                self._loop_status = (
+                    f"Wait for buffer {self.mumble.sound_output.get_buffer_size():.3f}"
+                )
                 time.sleep(0.01)
 
             raw_music = None
             if self.thread:
                 # I get raw from ffmpeg thread
                 # move playhead forward
-                self._loop_status = 'Reading raw'
+                self._loop_status = "Reading raw"
                 if self.song_start_at == -1:
                     self.song_start_at = time.time() - self.playhead
                 self.playhead = time.time() - self.song_start_at
 
-                raw_music = self.thread.stdout.read(self.pcm_buffer_size)
+                stdout = self.thread.stdout
+                raw_music = (
+                    stdout.read(self.pcm_buffer_size) if stdout is not None else b""
+                )
                 self.read_pcm_size += len(raw_music)
 
                 if self.redirect_ffmpeg_log:
@@ -626,15 +766,29 @@ class MumbleBot:
                     # Adjust the volume and send it to mumble
                     self.volume_cycle()
 
-                    if not self.on_interrupting and len(raw_music) == self.pcm_buffer_size:
+                    if (
+                        not self.on_interrupting
+                        and len(raw_music) == self.pcm_buffer_size
+                    ):
                         self.mumble.sound_output.add_sound(
-                            audioop.mul(raw_music, 2, self.volume_helper.real_volume))
+                            audioop.mul(raw_music, 2, self.volume_helper.real_volume)
+                        )
                     elif self.read_pcm_size == 0:
                         self.mumble.sound_output.add_sound(
-                            audioop.mul(self._fadeout(raw_music, self.stereo, fadein=True), 2, self.volume_helper.real_volume))
+                            audioop.mul(
+                                self._fadeout(raw_music, self.stereo, fadein=True),
+                                2,
+                                self.volume_helper.real_volume,
+                            )
+                        )
                     elif self.on_interrupting or len(raw_music) < self.pcm_buffer_size:
                         self.mumble.sound_output.add_sound(
-                            audioop.mul(self._fadeout(raw_music, self.stereo, fadein=False), 2, self.volume_helper.real_volume))
+                            audioop.mul(
+                                self._fadeout(raw_music, self.stereo, fadein=False),
+                                2,
+                                self.volume_helper.real_volume,
+                            )
+                        )
                         self.thread.kill()
                         self.thread = None
                         time.sleep(0.1)
@@ -648,36 +802,50 @@ class MumbleBot:
                 self.thread = None
                 # bot is not paused, but ffmpeg thread has gone.
                 # indicate that last song has finished, or the bot just resumed from pause, or something is wrong.
-                if self.read_pcm_size < self.pcm_buffer_size \
-                        and self.playlist.current_index != -1 \
-                        and self.last_ffmpeg_err:
+                if (
+                    self.read_pcm_size < self.pcm_buffer_size
+                    and self.playlist.current_index != -1
+                    and self.last_ffmpeg_err
+                ):
                     current = self.playlist.current_item()
-                    self.log.error("bot: cannot play music %s", current.format_debug_string())
-                    self.log.error("bot: with ffmpeg error: %s", self.last_ffmpeg_err)
-                    self.last_ffmpeg_err = ""
+                    if current is not None:
+                        self.log.error(
+                            "bot: cannot play music %s", current.format_debug_string()
+                        )
+                        self.log.error(
+                            "bot: with ffmpeg error: %s", self.last_ffmpeg_err
+                        )
+                        self.last_ffmpeg_err = ""
 
-                    self.send_channel_msg(tr('unable_play', item=current.format_title()))
-                    self.playlist.remove_by_id(current.id)
-                    self.cache.free_and_delete(current.id)
+                        self.send_channel_msg(
+                            tr("unable_play", item=current.format_title())
+                        )
+                        self.playlist.remove_by_id(current.id)
+                        self.cache.free_and_delete(current.id)
 
                 # move to the next song.
-                if not self.wait_for_ready:  # if wait_for_ready flag is not true, move to the next song.
+                if (
+                    not self.wait_for_ready
+                ):  # if wait_for_ready flag is not true, move to the next song.
                     if self.playlist.next():
                         current = self.playlist.current_item()
-                        self.log.debug(f"bot: next into the song: {current.format_debug_string()}")
-                        try:
-                            self.start_download(current)
-                            self.wait_for_ready = True
+                        if current is not None:
+                            self.log.debug(
+                                f"bot: next into the song: {current.format_debug_string()}"
+                            )
+                            try:
+                                self.start_download(current)
+                                self.wait_for_ready = True
 
-                            self.song_start_at = -1
-                            self.playhead = 0
+                                self.song_start_at = -1
+                                self.playhead = 0
 
-                        except ValidationFailedError as e:
-                            self.send_channel_msg(e.msg)
-                            self.playlist.remove_by_id(current.id)
-                            self.cache.free_and_delete(current.id)
+                            except ValidationFailedError as e:
+                                self.send_channel_msg(e.msg)
+                                self.playlist.remove_by_id(current.id)
+                                self.cache.free_and_delete(current.id)
                     else:
-                        self._loop_status = 'Empty queue'
+                        self._loop_status = "Empty queue"
                 else:
                     # if wait_for_ready flag is true, means the pointer is already
                     # pointing to target song. start playing
@@ -689,9 +857,11 @@ class MumbleBot:
 
                             try:
                                 self.launch_music(current, self.playhead)
-                            except (OSError, UnsafePath):
-                                self.log.exception('bot: unable to open media safely')
-                                self.send_channel_msg(tr('unable_play', item=current.format_title()))
+                            except OSError, UnsafePath:
+                                self.log.exception("bot: unable to open media safely")
+                                self.send_channel_msg(
+                                    tr("unable_play", item=current.format_title())
+                                )
                                 self.playlist.remove_by_id(current.id)
                                 continue
                             self.last_volume_cycle_time = time.time()
@@ -700,7 +870,7 @@ class MumbleBot:
                             self.playlist.remove_by_id(current.id)
                             self.wait_for_ready = False
                         else:
-                            self._loop_status = 'Wait for the next item to be ready'
+                            self._loop_status = "Wait for the next item to be ready"
                     else:
                         self.wait_for_ready = False
 
@@ -711,8 +881,9 @@ class MumbleBot:
 
         if self.exit:
             self._loop_status = "exited"
-            if self.config.getboolean('bot', 'save_playlist') \
-                    and self.config.get("bot", "save_music_library"):
+            if self.config.getboolean("bot", "save_playlist") and self.config.get(
+                "bot", "save_music_library"
+            ):
                 self.log.info("bot: save playlist into database")
                 self.playlist.save()
 
@@ -725,12 +896,14 @@ class MumbleBot:
 
         if delta > 0.001:
             if self.is_ducking and self.on_ducking:
-                self.volume_helper.real_volume = \
-                    (self.volume_helper.real_volume - self.volume_helper.ducking_volume_set) * math.exp(- delta / 0.2) \
-                    + self.volume_helper.ducking_volume_set
+                self.volume_helper.real_volume = (
+                    self.volume_helper.real_volume
+                    - self.volume_helper.ducking_volume_set
+                ) * math.exp(-delta / 0.2) + self.volume_helper.ducking_volume_set
             else:
-                self.volume_helper.real_volume = self.volume_helper.volume_set - \
-                                                 (self.volume_helper.volume_set - self.volume_helper.real_volume) * math.exp(- delta / 0.5)
+                self.volume_helper.real_volume = self.volume_helper.volume_set - (
+                    self.volume_helper.volume_set - self.volume_helper.real_volume
+                ) * math.exp(-delta / 0.5)
 
             self.last_volume_cycle_time = time.time()
 
@@ -739,10 +912,16 @@ class MumbleBot:
         self._max_rms = max(rms, self._max_rms)
         if self._display_rms:
             if rms < self.ducking_threshold:
-                print('%6d/%6d  ' % (rms, self._max_rms) + '-' * int(rms / 200), end='\r')
+                print(
+                    "%6d/%6d  " % (rms, self._max_rms) + "-" * int(rms / 200), end="\r"
+                )
             else:
-                print('%6d/%6d  ' % (rms, self._max_rms) + '-' * int(self.ducking_threshold / 200)
-                      + '+' * int((rms - self.ducking_threshold) / 200), end='\r')
+                print(
+                    "%6d/%6d  " % (rms, self._max_rms)
+                    + "-" * int(self.ducking_threshold / 200)
+                    + "+" * int((rms - self.ducking_threshold) / 200),
+                    end="\r",
+                )
 
         if rms > self.ducking_threshold:
             if self.on_ducking is False:
@@ -750,28 +929,49 @@ class MumbleBot:
                 self.on_ducking = True
             self.ducking_release = time.time() + 1  # ducking release after 1s
 
-    def _fadeout(self, _pcm_data: bytes, stereo: bool = False, fadein: bool = False) -> bytes:
+    def _fadeout(
+        self, _pcm_data: bytes, stereo: bool = False, fadein: bool = False
+    ) -> bytes:
         pcm_data = bytearray(_pcm_data)
         if stereo:
             if not fadein:
                 mask = [math.exp(-x / 60) for x in range(0, int(len(pcm_data) / 4))]
             else:
-                mask = [math.exp(-x / 60) for x in reversed(range(0, int(len(pcm_data) / 4)))]
+                mask = [
+                    math.exp(-x / 60)
+                    for x in reversed(range(0, int(len(pcm_data) / 4)))
+                ]
 
             for i in range(int(len(pcm_data) / 4)):
-                pcm_data[4 * i:4 * i + 2] = struct.pack("<h",
-                                                        round(struct.unpack("<h", pcm_data[4 * i:4 * i + 2])[0] * mask[i]))
-                pcm_data[4 * i + 2:4 * i + 4] = struct.pack("<h", round(
-                    struct.unpack("<h", pcm_data[4 * i + 2:4 * i + 4])[0] * mask[i]))
+                pcm_data[4 * i : 4 * i + 2] = struct.pack(
+                    "<h",
+                    round(
+                        struct.unpack("<h", pcm_data[4 * i : 4 * i + 2])[0] * mask[i]
+                    ),
+                )
+                pcm_data[4 * i + 2 : 4 * i + 4] = struct.pack(
+                    "<h",
+                    round(
+                        struct.unpack("<h", pcm_data[4 * i + 2 : 4 * i + 4])[0]
+                        * mask[i]
+                    ),
+                )
         else:
             if not fadein:
                 mask = [math.exp(-x / 60) for x in range(0, int(len(pcm_data) / 2))]
             else:
-                mask = [math.exp(-x / 60) for x in reversed(range(0, int(len(pcm_data) / 2)))]
+                mask = [
+                    math.exp(-x / 60)
+                    for x in reversed(range(0, int(len(pcm_data) / 2)))
+                ]
 
             for i in range(int(len(pcm_data) / 2)):
-                pcm_data[2 * i:2 * i + 2] = struct.pack("<h",
-                                                        round(struct.unpack("<h", pcm_data[2 * i:2 * i + 2])[0] * mask[i]))
+                pcm_data[2 * i : 2 * i + 2] = struct.pack(
+                    "<h",
+                    round(
+                        struct.unpack("<h", pcm_data[2 * i : 2 * i + 2])[0] * mask[i]
+                    ),
+                )
 
         return bytes(pcm_data) + bytes(len(pcm_data))
 
@@ -825,7 +1025,9 @@ class MumbleBot:
         self.is_pause = True
         self.song_start_at = -1
         if len(self.playlist) > 0:
-            self.pause_at_id = self.playlist.current_item().id
+            current = self.playlist.current_item()
+            if current is not None:
+                self.pause_at_id = current.id
             self.log.info(f"bot: music paused at {self.playhead:.2f} seconds.")
 
     def resume(self) -> None:
@@ -837,7 +1039,11 @@ class MumbleBot:
 
         music_wrapper = self.playlist.current_item()
 
-        if not music_wrapper or not music_wrapper.id == self.pause_at_id or not music_wrapper.is_ready():
+        if (
+            not music_wrapper
+            or not music_wrapper.id == self.pause_at_id
+            or not music_wrapper.is_ready()
+        ):
             self.playhead = 0
             return
 

@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import os
+from html import escape
 from io import BytesIO
 from typing import Any
 
@@ -195,9 +196,9 @@ class FileItem(BaseItem):
 
     def format_song_string(self, user: str) -> str:
         return tr("file_item",
-                  title=self.title,
-                  artist=self.artist if self.artist else '??',
-                  user=user
+                  title=escape(self.title),
+                  artist=escape(self.artist) if self.artist else '??',
+                  user=escape(user)
                   )
 
     def format_current_playing(self, user: str) -> str:

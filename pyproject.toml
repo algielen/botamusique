@@ -1,6 +1,6 @@
 [project]
 name = "botamusique"
-version = "8.9.12"
+version = "8.10.0"
 description = "Bot to play youtube / soundcloud / radio / local music on Mumble (using pymumble)"
 readme = "README.md"
 requires-python = ">=3.14"
@@ -19,6 +19,7 @@ dependencies = [
     "werkzeug>=3.1.9",
     "yt-dlp[default]>=2026.11.23",
     "ty>=0.0.109",
+    "regex>=2026.12.2",
 ]
 
 [project.scripts]

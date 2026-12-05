@@ -169,3 +169,15 @@ def test_real_ffprobe_can_read_secured_local_input(tmp_path):
     item = FileItem('song.wav', str(tmp_path))
     assert item.is_ready()
     assert item.duration == pytest.approx(1.0)
+
+
+def test_format_song_string_escapes_title_artist_user():
+    item = FileItem("nonexistent/song.mp3", MUSIC_FOLDER)
+    item.title = '<img src=x onerror=alert(1)>'
+    item.artist = '<b>Evil</b>'
+    out = item.format_song_string('<script>alert(1)</script>')
+    assert '<img' not in out
+    assert '<script>' not in out
+    assert '<b>Evil</b>' not in out
+    assert '&lt;img src=x onerror=alert(1)&gt;' in out
+    assert '&lt;b&gt;Evil&lt;/b&gt;' in out

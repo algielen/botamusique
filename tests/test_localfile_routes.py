@@ -30,12 +30,12 @@ def local_web(tmp_path, monkeypatch):
     music_db.query_music.side_effect = lambda condition: rows.copy()
     bot = SimpleNamespace(music_folder=str(root), config=config, db=db, music_db=music_db,
                           cache=MagicMock(), playlist=MagicMock())
-    monkeypatch.setattr(interface, '_bot', bot)
+    web_interface = interface.WebInterface(bot)
     monkeypatch.setattr(FileItem, '_duration', lambda self: 10)
     app = Flask(__name__)
-    app.add_url_rule('/upload', view_func=interface.upload.__wrapped__, methods=['POST'])
-    app.add_url_rule('/download', view_func=interface.download.__wrapped__)
-    app.add_url_rule('/library', view_func=interface.library.__wrapped__, methods=['POST'])
+    app.add_url_rule('/upload', view_func=web_interface.upload, methods=['POST'])
+    app.add_url_rule('/download', view_func=web_interface.download)
+    app.add_url_rule('/library', view_func=web_interface.library, methods=['POST'])
     return app.test_client(), bot, rows, settings
 
 
@@ -176,3 +176,56 @@ def test_cached_download_is_bounded_to_separate_cache_root(local_web, tmp_path):
     rows[0]['path'] = str(tmp_path / 'secret')
     (tmp_path / 'secret').write_bytes(b'secret')
     assert client.get('/download?id=cached').status_code == 403
+
+
+@pytest.fixture
+def post_web(local_web, monkeypatch):
+    client, bot, rows, settings = local_web
+    app = client.application
+    web = interface.WebInterface(bot)
+    app.add_url_rule('/post', view_func=web.post, methods=['POST'])
+    app.add_url_rule('/playlist', view_func=web.playlist, methods=['GET'])
+    return client, bot
+
+
+def test_post_add_radio_rejects_non_http_scheme(post_web):
+    client, bot = post_web
+    bot.cache.get_cached_wrapper_from_scrap.reset_mock()
+    response = client.post('/post', data={'add_radio': 'file:///etc/passwd'})
+    assert response.status_code == 400
+    bot.cache.get_cached_wrapper_from_scrap.assert_not_called()
+
+
+def test_post_add_url_rejects_non_http_scheme(post_web):
+    client, bot = post_web
+    bot.cache.get_cached_wrapper_from_scrap.reset_mock()
+    response = client.post('/post', data={'add_url': 'ftp://example.com/x.mp3'})
+    assert response.status_code == 400
+    bot.cache.get_cached_wrapper_from_scrap.assert_not_called()
+
+
+def test_post_add_radio_accepts_http_url(post_web):
+    client, bot = post_web
+    response = client.post('/post', data={'add_radio': 'http://example.com/stream'})
+    assert response.status_code != 400
+    assert bot.cache.get_cached_wrapper_from_scrap.called
+
+
+def test_post_delete_music_rejects_bad_index(post_web):
+    client, bot = post_web
+    bot.playlist.__len__.return_value = 2
+    for bad in ['abc', '99', '-1']:
+        assert client.post('/post', data={'delete_music': bad}).status_code == 400
+
+
+def test_playlist_rejects_non_numeric_range(post_web):
+    client, bot = post_web
+    bot.playlist.__len__.return_value = 5
+    response = client.get('/playlist?range_from=abc&range_to=5')
+    assert response.status_code == 400
+
+
+def test_library_rejects_unknown_action(post_web):
+    client, bot = post_web
+    response = client.post('/library', data={'action': 'drop'})
+    assert response.status_code == 400
