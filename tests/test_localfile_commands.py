@@ -315,3 +315,27 @@ def test_shortlist_star_plays_folder_and_file_entries(combined_listing, monkeypa
     # Folder entries (., Zulu) expand via path prefix; file entries go through scrap.
     assert bot.playlist.extend.call_count == 2
     assert bot.cache.get_cached_wrapper_from_scrap.call_count == 2
+
+
+def test_play_file_multiple_matches_escapes_titles(monkeypatch):
+    bot = MagicMock()
+    hostile = '<img src=x onerror=alert(1)>'
+    wrappers = [MagicMock(), MagicMock()]
+    for index, wrapper in enumerate(wrappers):
+        wrapper.to_dict.return_value = {'title': hostile, 'id': str(index)}
+    bot.cache.get_cached_wrappers_from_dicts.return_value = wrappers
+    send = MagicMock()
+    monkeypatch.setattr(command, 'send_multi_lines', send)
+    command.cmd_play_file(bot, 'listener', None, 'file', hostile)
+    output = ''.join(send.call_args.args[1])
+    assert '<img' not in output
+    assert '&lt;img src=x onerror=alert(1)&gt;' in output
+
+
+def test_url_ban_list_escapes_entries():
+    bot = MagicMock()
+    bot.db.items.return_value = [('<img src=x onerror=alert(1)>', None)]
+    command.cmd_url_ban_list(bot, 'listener', None, 'urlbanlist', '')
+    output = bot.send_msg.call_args.args[0]
+    assert '<img' not in output
+    assert '&lt;img src=x onerror=alert(1)&gt;' in output

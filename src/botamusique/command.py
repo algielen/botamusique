@@ -254,11 +254,11 @@ def cmd_user_ban(
 
     if parameter:
         bot.db.set("user_ban", parameter, None)
-        bot.send_msg(tr("user_ban_success", user=parameter), text)
+        bot.send_msg(tr("user_ban_success", user=escape(parameter)), text)
     else:
         ban_list = "<ul>"
         for i in bot.db.items("url_ban"):
-            ban_list += "<li>" + i[0] + "</li>"
+            ban_list += "<li>" + escape(i[0]) + "</li>"
         ban_list += "</ul>"
         bot.send_msg(tr("user_ban_list", list=ban_list), text)
 
@@ -270,7 +270,7 @@ def cmd_user_unban(
 
     if parameter and bot.db.has_option("user_ban", parameter):
         bot.db.remove_option("user_ban", parameter)
-        bot.send_msg(tr("user_unban_success", user=parameter), text)
+        bot.send_msg(tr("user_unban_success", user=escape(parameter)), text)
 
 
 def cmd_url_ban(
@@ -297,11 +297,11 @@ def cmd_url_ban(
     # Remove from the whitelist first
     if bot.db.has_option("url_whitelist", url):
         bot.db.remove_option("url_whitelist", url)
-        bot.send_msg(tr("url_unwhitelist_success", url=url), text)
+        bot.send_msg(tr("url_unwhitelist_success", url=escape(url)), text)
 
     if not bot.db.has_option("url_ban", url):
         bot.db.set("url_ban", url, None)
-    bot.send_msg(tr("url_ban_success", url=url), text)
+    bot.send_msg(tr("url_ban_success", url=escape(url)), text)
 
 
 def cmd_url_ban_list(
@@ -309,7 +309,7 @@ def cmd_url_ban_list(
 ) -> None:
     ban_list = "<ul>"
     for i in bot.db.items("url_ban"):
-        ban_list += "<li>" + i[0] + "</li>"
+        ban_list += "<li>" + escape(i[0]) + "</li>"
     ban_list += "</ul>"
 
     bot.send_msg(tr("url_ban_list", list=ban_list), text)
@@ -321,7 +321,7 @@ def cmd_url_unban(
     url = util.get_url_from_input(parameter)
     if url:
         bot.db.remove_option("url_ban", url)
-        bot.send_msg(tr("url_unban_success", url=url), text)
+        bot.send_msg(tr("url_unban_success", url=escape(url)), text)
     else:
         bot.send_msg(tr("bad_parameter", command=command), text)
 
@@ -339,7 +339,7 @@ def cmd_url_whitelist(
         # Then add to whitelist
         if not bot.db.has_option("url_whitelist", url):
             bot.db.set("url_whitelist", url, None)
-        bot.send_msg(tr("url_whitelist_success", url=url), text)
+        bot.send_msg(tr("url_whitelist_success", url=escape(url)), text)
     else:
         bot.send_msg(tr("bad_parameter", command=command), text)
 
@@ -349,7 +349,7 @@ def cmd_url_whitelist_list(
 ) -> None:
     ban_list = "<ul>"
     for i in bot.db.items("url_whitelist"):
-        ban_list += "<li>" + i[0] + "</li>"
+        ban_list += "<li>" + escape(i[0]) + "</li>"
     ban_list += "</ul>"
 
     bot.send_msg(tr("url_whitelist_list", list=ban_list), text)
@@ -378,7 +378,7 @@ def cmd_play(
         if params[0].isdigit() and 1 <= int(params[0]) <= len(bot.playlist):
             index = int(params[0])
         else:
-            bot.send_msg(tr("invalid_index", index=parameter), text)
+            bot.send_msg(tr("invalid_index", index=escape(parameter)), text)
             return
 
         if len(params) > 1:
@@ -433,7 +433,7 @@ def cmd_play_file(
         song_shortlist = [wrapper.to_dict() for wrapper in music_wrappers]
         msgs = [tr("multiple_matches")]
         for index, match in enumerate(song_shortlist):
-            msgs.append(f"<b>{index + 1}</b> - <b>{match['title']}</b>")
+            msgs.append(f"<b>{index + 1}</b> - <b>{escape(match['title'])}</b>")
         msgs.append(tr("shortlist_instruction"))
         send_multi_lines(bot, msgs, text)
         return
@@ -463,7 +463,8 @@ def cmd_play_file(
             log.info("cmd: add to playlist: " + music_wrapper.format_debug_string())
             msgs.append(
                 "<b>{:s}</b> ({:s})".format(
-                    music_wrapper.item().title, music_wrapper.item().path
+                    escape(music_wrapper.item().title),
+                    escape(music_wrapper.item().path),
                 )
             )
 
@@ -492,7 +493,7 @@ def cmd_play_file(
         for index, match in enumerate(matches):
             msgs.append(
                 "<b>{:d}</b> - <b>{:s}</b> ({:s})".format(
-                    index + 1, match["title"], match["path"]
+                    index + 1, escape(match["title"]), escape(match["path"])
                 )
             )
         msgs.append(tr("shortlist_instruction"))
@@ -537,12 +538,12 @@ def cmd_play_file_match(
                     )
                     msgs.append(
                         "<li><b>{}</b> ({})</li>".format(
-                            music_wrapper.item().title,
-                            file[: match.span()[0]]
+                            escape(music_wrapper.item().title),
+                            escape(file[: match.span()[0]])
                             + "<b style='color:pink'>"
-                            + file[match.span()[0] : match.span()[1]]
+                            + escape(file[match.span()[0] : match.span()[1]])
                             + "</b>"
-                            + file[match.span()[1] :],
+                            + escape(file[match.span()[1] :]),
                         )
                     )
 
@@ -669,7 +670,9 @@ def cmd_rb_query(
         msg += "\n<table><tr><th>!rbplay ID</th><th>Station Name</th><th>Genre</th><th>Codec/Bitrate</th><th>Country</th></tr>"
         if not rb_stations:
             log.debug(f"cmd: No matches found for rbquery {parameter}")
-            bot.send_msg(f"Radio-Browser found no matches for {parameter}", text)
+            bot.send_msg(
+                f"Radio-Browser found no matches for {escape(parameter)}", text
+            )
         else:
             for s in rb_stations:
                 station_id = s["stationuuid"]
@@ -678,7 +681,7 @@ def cmd_rb_query(
                 codec = s["codec"]
                 bitrate = s["bitrate"]
                 genre = s["tags"]
-                msg += f"<tr><td>{station_id}</td><td>{station_name}</td><td>{genre}</td><td>{codec}/{bitrate}</td><td>{country}</td></tr>"
+                msg += f"<tr><td>{escape(station_id)}</td><td>{escape(station_name)}</td><td>{escape(genre)}</td><td>{escape(codec)}/{escape(str(bitrate))}</td><td>{escape(country)}</td></tr>"
             msg += "</table>"
             # Full message as html table
             if len(msg) <= 5000:
@@ -691,7 +694,7 @@ def cmd_rb_query(
                 for s in rb_stations:
                     station_id = s["stationuuid"]
                     station_name = s["name"]
-                    msg += f"<tr><td>{station_id}</td><td>{station_name}</td>"
+                    msg += f"<tr><td>{escape(station_id)}</td><td>{escape(station_name)}</td>"
                 msg += "</table>"
                 if len(msg) <= 5000:
                     bot.send_msg(msg, text)
@@ -703,7 +706,7 @@ def cmd_rb_query(
                     for s in rb_stations:
                         station_id = s["stationuuid"]
                         station_name = s["name"][:12]
-                        msg += f"{station_id} - {station_name}"
+                        msg += f"{escape(station_id)} - {escape(station_name)}"
                     if len(msg) <= 5000:
                         bot.send_msg(msg, text)
                     # Message still too long
@@ -817,7 +820,7 @@ def _yt_format_result(
     msg = '<table><tr><th width="10%">Index</th><th>Title</th><th width="20%">Uploader</th></tr>'
     for index, item in enumerate(results[start : start + count]):
         msg += "<tr><td>{index:d}</td><td>{title}</td><td>{uploader}</td></tr>".format(
-            index=index + 1, title=item[1], uploader=item[2]
+            index=index + 1, title=escape(item[1]), uploader=escape(item[2])
         )
     msg += "</table>"
 
@@ -1350,7 +1353,7 @@ def cmd_mode(
         bot.send_msg(tr("current_mode", mode=bot.playlist.mode), text)
         return
     if parameter not in ["one-shot", "repeat", "random", "autoplay"]:
-        bot.send_msg(tr("unknown_mode", mode=parameter), text)
+        bot.send_msg(tr("unknown_mode", mode=escape(parameter)), text)
     else:
         bot.db.set("playlist", "playback_mode", parameter)
         bot.playlist = media.playlist.get_playlist(
@@ -1393,7 +1396,8 @@ def cmd_play_tags(
         log.info("cmd: add to playlist: " + music_wrapper.format_debug_string())
         msgs.append(
             "<li><b>{}</b> (<i>{}</i>)</li>".format(
-                music_wrapper.item().title, ", ".join(music_wrapper.item().tags)
+                escape(music_wrapper.item().title),
+                escape(", ".join(music_wrapper.item().tags)),
             )
         )
 
@@ -1446,7 +1450,7 @@ def cmd_add_tag(
                 log.info(
                     f"cmd: add tags {', '.join(tags)} to song {item.format_debug_string()}"
                 )
-            bot.send_msg(tr("added_tags_to_all", tags=", ".join(tags)), text)
+            bot.send_msg(tr("added_tags_to_all", tags=escape(", ".join(tags))), text)
             return
 
     bot.send_msg(tr("bad_parameter", command=command), text)
@@ -1507,7 +1511,9 @@ def cmd_remove_tag(
                     log.info(
                         f"cmd: remove tags {', '.join(tags)} from song {item.format_debug_string()}"
                     )
-                bot.send_msg(tr("removed_tags_from_all", tags=", ".join(tags)), text)
+                bot.send_msg(
+                    tr("removed_tags_from_all", tags=escape(", ".join(tags))), text
+                )
                 return
             else:
                 for item in bot.playlist:
@@ -1544,7 +1550,7 @@ def cmd_find_tagged(
             break
         msgs.append(
             "<li><b>{:d}</b> - <b>{}</b> (<i>{}</i>)</li>".format(
-                i + 1, item.title, ", ".join(item.tags)
+                i + 1, escape(item.title), escape(", ".join(item.tags))
             )
         )
 
@@ -1595,13 +1601,19 @@ def cmd_search_library(
                 if len(item.tags) > 0:
                     msgs.append(
                         "<li><b>{:d}</b> - [{}] <b>{}</b> (<i>{}</i>)</li>".format(
-                            count, item.display_type(), item.title, ", ".join(item.tags)
+                            count,
+                            item.display_type(),
+                            escape(item.title),
+                            escape(", ".join(item.tags)),
                         )
                     )
                 else:
                     msgs.append(
                         "<li><b>{:d}</b> - [{}] <b>{}</b> </li>".format(
-                            count, item.display_type(), item.title, ", ".join(item.tags)
+                            count,
+                            item.display_type(),
+                            escape(item.title),
+                            escape(", ".join(item.tags)),
                         )
                     )
 
@@ -1737,7 +1749,8 @@ def cmd_delete_from_library(
                     )
                     msgs.append(
                         "<li>[{}] <b>{}</b></li>".format(
-                            music_wrapper.item().type, music_wrapper.item().title
+                            escape(music_wrapper.item().type),
+                            escape(music_wrapper.item().title),
                         )
                     )
                     bot.playlist.remove_by_id(music_dict["id"])

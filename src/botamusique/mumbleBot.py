@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 import audioop
+from html import escape
 import logging
 import logging.handlers
 import math
@@ -479,7 +480,7 @@ class MumbleBot:
                         return
                     else:
                         self.mumble.users[text.actor].send_text_message(
-                            tr("bad_command", command=command)
+                            tr("bad_command", command=escape(command))
                         )
                         return
 
@@ -509,7 +510,11 @@ class MumbleBot:
                     f"bot: command {command_exc} failed with error: {error_traceback}\n"
                 )
                 self.send_msg(
-                    tr("error_executing_command", command=command_exc, error=error),
+                    tr(
+                        "error_executing_command",
+                        command=command_exc,
+                        error=escape(str(error)),
+                    ),
                     text,
                 )
 

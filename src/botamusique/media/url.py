@@ -5,6 +5,7 @@ import logging
 import os
 import threading
 import traceback
+from html import escape
 from configparser import ConfigParser
 from io import BytesIO
 from typing import Any
@@ -251,10 +252,10 @@ class URLItem(BaseItem):
     def format_song_string(self, user: str) -> str:
         if self.ready in ['validated', 'yes']:
             return tr("url_item",
-                      title=self.title if self.title else "??",
-                      url=self.url,
-                      user=user)
-        return self.url
+                      title=escape(self.title) if self.title else "??",
+                      url=escape(self.url, quote=True),
+                      user=escape(user))
+        return escape(self.url)
 
     def format_current_playing(self, user: str) -> str:
         display = tr("now_playing", item=self.format_song_string(user))

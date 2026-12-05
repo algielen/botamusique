@@ -103,12 +103,23 @@ function addPlaylistItem(item) {
   item_copy.querySelector('.playlist-item-id').value = item.id;
   item_copy.querySelector('.playlist-item-index').textContent = item.index + 1;
   item_copy.querySelector('.playlist-item-title').textContent = item.title;
-  item_copy.querySelector('.playlist-item-artist').innerHTML = item.artist;
+  item_copy.querySelector('.playlist-item-artist').textContent = item.artist;
   const thumb = item_copy.querySelector('.playlist-item-thumbnail');
   thumb.src = item.thumbnail;
   thumb.alt = limitChars(item.title);
   item_copy.querySelector('.playlist-item-type').textContent = item.type;
-  item_copy.querySelector('.playlist-item-path').innerHTML = item.path;
+  const pathEl = item_copy.querySelector('.playlist-item-path');
+  pathEl.textContent = '';
+  if (/^https?:\/\//i.test(item.path)) {
+    const link = document.createElement('a');
+    link.href = item.path;
+    const label = document.createElement('i');
+    label.textContent = item.path;
+    link.appendChild(label);
+    pathEl.appendChild(link);
+  } else {
+    pathEl.textContent = item.path;
+  }
 
   const tags = item_copy.querySelector('.playlist-item-tags');
   tags.textContent = '';

@@ -257,16 +257,14 @@ class WebInterface:
                     artist = item.artist
                 duration = item.duration
             elif isinstance(item, URLItem):
-                path = f' <a href="{item.url}"><i>{item.url}</i></a>'
+                path = item.url
                 duration = item.duration
             elif isinstance(item, PlaylistURLItem):
-                path = f' <a href="{item.url}"><i>{item.url}</i></a>'
-                artist = (
-                    f' <a href="{item.playlist_url}"><i>{item.playlist_title}</i></a>'
-                )
+                path = item.url
+                artist = item.playlist_title
                 duration = item.duration
             elif isinstance(item, RadioItem):
-                path = f' <a href="{item.url}"><i>{item.url}</i></a>'
+                path = item.url
 
             thumb = ""
             if item.type != "radio" and item.thumbnail:

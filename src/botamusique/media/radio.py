@@ -3,6 +3,7 @@ import logging
 import re
 import struct
 import traceback
+from html import escape
 from typing import Any
 
 import requests
@@ -154,10 +155,10 @@ class RadioItem(BaseItem):
     def format_song_string(self, user: str) -> str:
         return tr(
             "radio_item",
-            url=self.url,
-            title=get_radio_title(self.url),  # the title of current song
-            name=self.title,  # the title of radio station
-            user=user,
+            url=escape(self.url, quote=True),
+            title=escape(get_radio_title(self.url)),  # the title of current song
+            name=escape(self.title),  # the title of radio station
+            user=escape(user),
         )
 
     def format_current_playing(self, user: str) -> str:
