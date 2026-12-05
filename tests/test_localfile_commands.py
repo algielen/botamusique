@@ -339,3 +339,9 @@ def test_url_ban_list_escapes_entries():
     output = bot.send_msg.call_args.args[0]
     assert '<img' not in output
     assert '&lt;img src=x onerror=alert(1)&gt;' in output
+
+
+def test_list_dir_rejects_overlong_regex(folder_listing):
+    bot, run = folder_listing
+    output = run('a' * (command.MAX_USER_REGEX_LENGTH + 1))
+    assert 'pattern too long' in output

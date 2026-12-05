@@ -45,7 +45,10 @@ class Condition:
     def _regexp(expr: str, item: str | None) -> bool:
         if not item:
             return False
-        reg = re.compile(expr)
+        try:
+            reg = re.compile(expr)
+        except re.error:
+            return False
         return reg.search(item) is not None
 
     def or_equal(self, column: str, equals_to: str, case_sensitive: bool = True) -> Self:

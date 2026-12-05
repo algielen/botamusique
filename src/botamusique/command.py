@@ -232,6 +232,7 @@ def send_item_added_message(
 # ---------------- Variables -----------------
 
 ITEMS_PER_PAGE = 50
+MAX_USER_REGEX_LENGTH = 512
 
 song_shortlist = []
 
@@ -518,6 +519,8 @@ def cmd_play_file_match(
     global log
 
     if parameter:
+        if not _check_user_pattern_length(bot, text, parameter):
+            return
         file_dicts = bot.music_db.query_music(Condition().and_equal("type", "file"))
         msgs = [tr("multiple_file_added") + "<ul>"]
         try:
@@ -1109,6 +1112,14 @@ def cmd_remove(
         bot.send_msg(tr("bad_parameter", command=command), text)
 
 
+def _check_user_pattern_length(bot: MumbleBot, text: Any, parameter: str) -> bool:
+    """Reject overlong user-supplied regexes (ReDoS hardening); True if OK."""
+    if len(parameter) > MAX_USER_REGEX_LENGTH:
+        bot.send_msg(tr("wrong_pattern", error="pattern too long"), text)
+        return False
+    return True
+
+
 def _collapse_single_subdir(local: LocalFiles, name: str) -> str:
     """Collapse chains where a directory's only content is a single subdirectory."""
     if name == ".":
@@ -1157,6 +1168,8 @@ def cmd_list_dir(
 ) -> None:
     global song_shortlist
 
+    if not _check_user_pattern_length(bot, text, parameter):
+        return
     try:
         pattern = re.compile(parameter) if parameter else None
     except re.error as error:
@@ -1192,6 +1205,8 @@ def cmd_list(
 ) -> None:
     global song_shortlist
 
+    if not _check_user_pattern_length(bot, text, parameter):
+        return
     try:
         pattern = re.compile(parameter) if parameter else None
     except re.error as error:
@@ -1247,6 +1262,9 @@ def cmd_list_file(
     bot: MumbleBot, user: str, text: Any, command: str, parameter: str
 ) -> None:
     global song_shortlist
+
+    if not _check_user_pattern_length(bot, text, parameter):
+        return
 
     files = bot.music_db.query_music(
         Condition().and_equal("type", "file").order_by("path")

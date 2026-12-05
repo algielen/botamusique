@@ -230,8 +230,13 @@ class WebInterface:
         _to = 10
 
         if "range_from" in request.args and "range_to" in request.args:
-            _from = int(request.args["range_from"])
-            _to = int(request.args["range_to"])
+            try:
+                _from = int(request.args["range_from"])
+                _to = int(request.args["range_to"])
+            except ValueError:
+                abort(400)
+            _from = max(0, _from)
+            _to = max(_from, _to)
         else:
             if self.bot.playlist.current_index - int(DEFAULT_DISPLAY_COUNT / 2) > 0:
                 _from = self.bot.playlist.current_index - int(DEFAULT_DISPLAY_COUNT / 2)
@@ -385,8 +390,11 @@ class WebInterface:
                     abort(404)
 
             elif "add_url" in payload:
+                url = util.get_url_from_input(str(payload["add_url"]))
+                if not url:
+                    abort(400)
                 music_wrapper = self.bot.cache.get_cached_wrapper_from_scrap(
-                    type="url", url=payload["add_url"], user=current_user()
+                    type="url", url=url, user=current_user()
                 )
                 self.bot.playlist.append(music_wrapper)
 
@@ -396,7 +404,9 @@ class WebInterface:
                     self.bot.async_download_next()
 
             elif "add_radio" in payload:
-                url = payload["add_radio"]
+                url = util.get_url_from_input(str(payload["add_radio"]))
+                if not url:
+                    abort(400)
                 music_wrapper = self.bot.cache.get_cached_wrapper_from_scrap(
                     type="radio", url=url, user=current_user()
                 )
@@ -405,7 +415,13 @@ class WebInterface:
                 log.info("cmd: add to playlist: " + music_wrapper.format_debug_string())
 
             elif "delete_music" in payload:
-                music_wrapper = self.bot.playlist[int(payload["delete_music"])]
+                try:
+                    index = int(payload["delete_music"])
+                except ValueError, TypeError:
+                    abort(400)
+                if not 0 <= index < len(self.bot.playlist):
+                    abort(400)
+                music_wrapper = self.bot.playlist[index]
                 log.info(
                     "web: delete from playlist: " + music_wrapper.format_debug_string()
                 )
@@ -430,7 +446,13 @@ class WebInterface:
                         self.bot.playlist.remove(index)
 
             elif "play_music" in payload:
-                music_wrapper = self.bot.playlist[int(payload["play_music"])]
+                try:
+                    index = int(payload["play_music"])
+                except ValueError, TypeError:
+                    abort(400)
+                if not 0 <= index < len(self.bot.playlist):
+                    abort(400)
+                music_wrapper = self.bot.playlist[index]
                 log.info("web: jump to: " + music_wrapper.format_debug_string())
 
                 if len(self.bot.playlist) >= int(payload["play_music"]):
@@ -438,16 +460,15 @@ class WebInterface:
                     time.sleep(0.1)
             elif "move_playhead" in payload:
                 current = self.bot.playlist.current_item()
-                if (
-                    current is not None
-                    and float(payload["move_playhead"]) < current.item().duration
-                ):
+                try:
+                    position = float(payload["move_playhead"])
+                except ValueError, TypeError:
+                    abort(400)
+                if current is not None and 0 <= position < current.item().duration:
                     log.info(
                         f"web: move playhead to {float(payload['move_playhead'])} s."
                     )
-                    self.bot.play(
-                        self.bot.playlist.current_index, float(payload["move_playhead"])
-                    )
+                    self.bot.play(self.bot.playlist.current_index, position)
 
             elif "delete_item_from_library" in payload:
                 _id = payload["delete_item_from_library"]
@@ -581,15 +602,17 @@ class WebInterface:
                     )
                 elif action == "volume_set_value":
                     if "new_volume" in payload:
-                        if float(payload["new_volume"]) > 1:
+                        try:
+                            new_volume = float(payload["new_volume"])
+                        except ValueError, TypeError:
+                            abort(400)
+                        if new_volume > 1:
                             self.bot.volume_helper.set_volume(1.0)
-                        elif float(payload["new_volume"]) < 0:
+                        elif new_volume < 0:
                             self.bot.volume_helper.set_volume(0)
                         else:
                             # value for new volume is between 0 and 1, round to two decimal digits
-                            self.bot.volume_helper.set_volume(
-                                round(float(payload["new_volume"]), 2)
-                            )
+                            self.bot.volume_helper.set_volume(round(new_volume, 2))
 
                         self.bot.db.set(
                             "bot",
@@ -677,7 +700,9 @@ class WebInterface:
                 % (request.remote_addr, current_user(), str(payload))
             )
 
-            if payload["action"] in ["add", "query", "delete"]:
+            if payload.get("action") not in ["add", "query", "delete"]:
+                abort(400)
+            if "action" in payload:
                 condition = self.build_library_query_condition(payload)
 
                 total_count = 0
@@ -730,7 +755,10 @@ class WebInterface:
                 else:
                     page_count = math.ceil(total_count / ITEM_PER_PAGE)
 
-                    current_page = int(payload["page"]) if "page" in payload else 1
+                    try:
+                        current_page = int(payload["page"]) if "page" in payload else 1
+                    except ValueError, TypeError:
+                        current_page = 1
                     if current_page <= page_count:
                         condition.offset((current_page - 1) * ITEM_PER_PAGE)
                     else:
