@@ -156,30 +156,3 @@ class WebAuthenticator:
             return f(*args, **kwargs)
 
         return decorated
-
-
-_authenticator: WebAuthenticator | None = None
-
-
-def set_authenticator(auth: WebAuthenticator) -> None:
-    global _authenticator
-    _authenticator = auth
-
-
-def get_authenticator() -> WebAuthenticator:
-    if _authenticator is None:
-        raise RuntimeError("web interface used before set_bot() was called")
-    return _authenticator
-
-
-def requires_auth(f: Callable[..., Any]) -> Callable[..., Any]:
-    """Module-level decorator for views defined at import time, before the bot
-    exists; resolves the authenticator per request."""
-    @wraps(f)
-    def decorated(*args: Any, **kwargs: Any) -> Any:
-        rejected = get_authenticator().check_request()
-        if rejected is not None:
-            return rejected
-        return f(*args, **kwargs)
-
-    return decorated

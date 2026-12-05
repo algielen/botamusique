@@ -30,12 +30,12 @@ def local_web(tmp_path, monkeypatch):
     music_db.query_music.side_effect = lambda condition: rows.copy()
     bot = SimpleNamespace(music_folder=str(root), config=config, db=db, music_db=music_db,
                           cache=MagicMock(), playlist=MagicMock())
-    monkeypatch.setattr(interface, '_bot', bot)
+    web_interface = interface.WebInterface(bot)
     monkeypatch.setattr(FileItem, '_duration', lambda self: 10)
     app = Flask(__name__)
-    app.add_url_rule('/upload', view_func=interface.upload.__wrapped__, methods=['POST'])
-    app.add_url_rule('/download', view_func=interface.download.__wrapped__)
-    app.add_url_rule('/library', view_func=interface.library.__wrapped__, methods=['POST'])
+    app.add_url_rule('/upload', view_func=web_interface.upload, methods=['POST'])
+    app.add_url_rule('/download', view_func=web_interface.download)
+    app.add_url_rule('/library', view_func=web_interface.library, methods=['POST'])
     return app.test_client(), bot, rows, settings
 
 
