@@ -10,6 +10,7 @@ from html import escape
 from pathlib import Path
 from typing import Any
 
+import regex
 from pyradios import RadioBrowser
 
 import pymumble_py3 as pymumble
@@ -233,6 +234,7 @@ def send_item_added_message(
 
 ITEMS_PER_PAGE = 50
 MAX_USER_REGEX_LENGTH = 512
+REGEX_MATCH_TIMEOUT = 5.0  # seconds; watchdog for user-supplied patterns
 
 song_shortlist = []
 
@@ -519,7 +521,9 @@ def cmd_play_file_match(
     global log
 
     if parameter:
-        if not _check_user_pattern_length(bot, text, parameter):
+        try:
+            pattern = _compile_user_pattern(bot, text, parameter)
+        except _PatternRejected:
             return
         file_dicts = bot.music_db.query_music(Condition().and_equal("type", "file"))
         msgs = [tr("multiple_file_added") + "<ul>"]
@@ -528,7 +532,7 @@ def cmd_play_file_match(
             music_wrappers = []
             for file_dict in file_dicts:
                 file = file_dict["title"]
-                if (match := re.search(parameter, file)) and match[0]:
+                if (match := _user_search(pattern, file)) and match[0]:
                     count += 1
                     music_wrapper = bot.cache.get_cached_wrapper(
                         bot.cache.dict_to_item(file_dict), user
@@ -563,6 +567,8 @@ def cmd_play_file_match(
                         bot, user, text, command, parameter, do_not_refresh_cache=True
                     )
 
+        except _RegexTimeout:
+            bot.send_msg(tr("pattern_timeout"), text)
         except re.error as e:
             msg = tr("wrong_pattern", error=str(e))
             bot.send_msg(msg, text)
@@ -1112,12 +1118,40 @@ def cmd_remove(
         bot.send_msg(tr("bad_parameter", command=command), text)
 
 
-def _check_user_pattern_length(bot: MumbleBot, text: Any, parameter: str) -> bool:
-    """Reject overlong user-supplied regexes (ReDoS hardening); True if OK."""
+class _PatternRejected(Exception):
+    """User-supplied pattern rejected (too long or invalid); message already sent."""
+
+
+class _RegexTimeout(Exception):
+    """User-supplied pattern exceeded REGEX_MATCH_TIMEOUT."""
+
+
+def _compile_user_pattern(
+    bot: MumbleBot, text: Any, parameter: str
+) -> regex.Pattern | None:
+    """Compile the user-supplied filter. Interpreted as regex only when
+    allow_user_regex is enabled; otherwise matched as a literal substring."""
+    if not parameter:
+        return None
     if len(parameter) > MAX_USER_REGEX_LENGTH:
         bot.send_msg(tr("wrong_pattern", error="pattern too long"), text)
-        return False
-    return True
+        raise _PatternRejected
+    if not bot.config.getboolean("bot", "allow_user_regex"):
+        parameter = regex.escape(parameter)
+    try:
+        return regex.compile(parameter)
+    except (re.error, regex.error) as error:
+        bot.send_msg(tr("wrong_pattern", error=escape(str(error))), text)
+        raise _PatternRejected
+
+
+def _user_search(pattern: regex.Pattern, text: str) -> regex.Match | None:
+    """pattern.search with a hard timeout so a catastrophic user pattern
+    cannot block the bot; raises _RegexTimeout on timeout."""
+    try:
+        return pattern.search(text, timeout=REGEX_MATCH_TIMEOUT)
+    except TimeoutError:
+        raise _RegexTimeout
 
 
 def _collapse_single_subdir(local: LocalFiles, name: str) -> str:
@@ -1168,18 +1202,21 @@ def cmd_list_dir(
 ) -> None:
     global song_shortlist
 
-    if not _check_user_pattern_length(bot, text, parameter):
-        return
     try:
-        pattern = re.compile(parameter) if parameter else None
-    except re.error as error:
-        bot.send_msg(tr("wrong_pattern", error=escape(str(error))), text)
+        pattern = _compile_user_pattern(bot, text, parameter)
+    except _PatternRejected:
         return
 
     folders = _list_dir_entries(bot)
-    matches = [
-        entry for entry in folders if pattern is None or pattern.search(entry[1])
-    ]
+    try:
+        matches = [
+            entry
+            for entry in folders
+            if pattern is None or _user_search(pattern, entry[1])
+        ]
+    except _RegexTimeout:
+        bot.send_msg(tr("pattern_timeout"), text)
+        return
 
     song_shortlist = [{"type": "folder", "path": path} for path, _ in matches]
 
@@ -1205,26 +1242,29 @@ def cmd_list(
 ) -> None:
     global song_shortlist
 
-    if not _check_user_pattern_length(bot, text, parameter):
-        return
     try:
-        pattern = re.compile(parameter) if parameter else None
-    except re.error as error:
-        bot.send_msg(tr("wrong_pattern", error=escape(str(error))), text)
+        pattern = _compile_user_pattern(bot, text, parameter)
+    except _PatternRejected:
         return
 
-    dir_matches = [
-        entry
-        for entry in _list_dir_entries(bot)
-        if pattern is None or pattern.search(entry[1])
-    ]
+    try:
+        dir_matches = [
+            entry
+            for entry in _list_dir_entries(bot)
+            if pattern is None or _user_search(pattern, entry[1])
+        ]
 
-    files = bot.music_db.query_music(
-        Condition().and_equal("type", "file").order_by("path")
-    )
-    file_matches = [
-        file for file in files if pattern is None or pattern.search(file["title"])
-    ]
+        files = bot.music_db.query_music(
+            Condition().and_equal("type", "file").order_by("path")
+        )
+        file_matches = [
+            file
+            for file in files
+            if pattern is None or _user_search(pattern, file["title"])
+        ]
+    except _RegexTimeout:
+        bot.send_msg(tr("pattern_timeout"), text)
+        return
 
     if not dir_matches and not file_matches:
         bot.send_msg(tr("no_match"), text)
@@ -1263,7 +1303,9 @@ def cmd_list_file(
 ) -> None:
     global song_shortlist
 
-    if not _check_user_pattern_length(bot, text, parameter):
+    try:
+        pattern = _compile_user_pattern(bot, text, parameter)
+    except _PatternRejected:
         return
 
     files = bot.music_db.query_music(
@@ -1276,8 +1318,8 @@ def cmd_list_file(
     try:
         count = 0
         for index, file in enumerate(files):
-            if parameter:
-                match = re.search(parameter, file["title"])
+            if pattern is not None:
+                match = _user_search(pattern, file["title"])
                 if not match:
                     continue
 
@@ -1299,9 +1341,8 @@ def cmd_list_file(
         else:
             bot.send_msg(tr("no_file"), text)
 
-    except re.error as e:
-        msg = tr("wrong_pattern", error=str(e))
-        bot.send_msg(msg, text)
+    except _RegexTimeout:
+        bot.send_msg(tr("pattern_timeout"), text)
 
 
 def cmd_queue(

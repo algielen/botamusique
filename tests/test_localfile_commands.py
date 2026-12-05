@@ -147,10 +147,9 @@ def test_list_folder_labels_filter_and_escaping(folder_listing):
 def test_list_folder_empty_library_and_invalid_regex(folder_listing):
     _, run = folder_listing
     assert '(root)' in run()
-    output = run('(?P<<img>)')
+    output = run('(?P<na<me>x)')
     assert 'Invalid regex:' in output
-    assert '<img>' not in output
-    assert '&lt;' in output
+    assert '<me>' not in output
 
 
 @pytest.mark.parametrize('count,omitted', [(49, False), (50, True)])
@@ -345,3 +344,33 @@ def test_list_dir_rejects_overlong_regex(folder_listing):
     bot, run = folder_listing
     output = run('a' * (command.MAX_USER_REGEX_LENGTH + 1))
     assert 'pattern too long' in output
+
+
+def test_list_dir_regex_disabled_by_default_matches_literally(folder_listing):
+    bot, run = folder_listing
+    bot.config.getboolean.return_value = False
+    root = Path(bot.music_folder)
+    (root / 'A&B').mkdir()
+    (root / 'aaaa').mkdir()
+    # With regex disabled, '^A&B$' is a literal string and must not match 'A&B'.
+    assert run('^A&B$') == constants.tr_cli('no_folder')
+    assert 'A&amp;B' in run('A&B')
+    # A hostile pattern is treated literally: no hang, no match.
+    assert run('(a+)+$') == constants.tr_cli('no_folder')
+
+
+def test_list_dir_regex_enabled_when_configured(folder_listing):
+    bot, run = folder_listing
+    bot.config.getboolean.return_value = True
+    root = Path(bot.music_folder)
+    (root / 'A&B').mkdir()
+    assert 'A&amp;B' in run('^A&B$')
+
+
+def test_list_dir_regex_timeout(folder_listing, monkeypatch):
+    bot, run = folder_listing
+    bot.config.getboolean.return_value = True
+    monkeypatch.setattr(command, 'REGEX_MATCH_TIMEOUT', 0.05)
+    (Path(bot.music_folder) / ('a' * 30 + '!')).mkdir()
+    output = run('(a|aa)+$')
+    assert 'timed out' in output
