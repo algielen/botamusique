@@ -23,22 +23,22 @@ import yt_dlp as youtube_dl
 
 from botamusique.database import SettingsDatabase
 
-YT_PKG_NAME = 'yt-dlp'
+YT_PKG_NAME = "yt-dlp"
 
 log = logging.getLogger("bot")
 
 
 def solve_filepath(path: str) -> str:
     if not path:
-        return ''
+        return ""
 
-    if path[0] == '/':
+    if path[0] == "/":
         return path
     elif os.path.exists(path):
         return path
     else:
         mydir = os.path.dirname(os.path.realpath(__file__))
-        return mydir + '/' + path
+        return mydir + "/" + path
 
 
 # - zips files
@@ -48,23 +48,28 @@ def solve_filepath(path: str) -> str:
 #       - prefix can be controlled by the caller
 #       - hash is a sha1 of the string representation of the directories' contents (which are
 #           zipped)
-def zipdir(files: list[str], temp_folder: str, config: ConfigParser, zipname_prefix: str | None = None) -> str:
+def zipdir(
+    files: list[str],
+    temp_folder: str,
+    config: ConfigParser,
+    zipname_prefix: str | None = None,
+) -> str:
     zipname = temp_folder
-    if zipname_prefix and '../' not in zipname_prefix:
-        zipname += zipname_prefix.strip().replace('/', '_') + '_'
+    if zipname_prefix and "../" not in zipname_prefix:
+        zipname += zipname_prefix.strip().replace("/", "_") + "_"
 
     _hash = hashlib.sha1(str(files).encode()).hexdigest()
-    zipname += _hash + '.zip'
+    zipname += _hash + ".zip"
 
     if os.path.exists(zipname):
         return zipname
 
-    zipf = zipfile.ZipFile(zipname, 'w', zipfile.ZIP_DEFLATED)
+    zipf = zipfile.ZipFile(zipname, "w", zipfile.ZIP_DEFLATED)
 
     for file_to_add in files:
         if not os.access(file_to_add, os.R_OK):
             continue
-        if file_to_add in config.get('bot', 'ignored_files'):
+        if file_to_add in config.get("bot", "ignored_files"):
             continue
 
         add_file_as = os.path.basename(file_to_add)
@@ -82,15 +87,15 @@ def get_user_ban(settings_db: SettingsDatabase) -> str:
 
 
 def update() -> str:
-    log.info(f'update: upgrading {YT_PKG_NAME}')
+    log.info(f"update: upgrading {YT_PKG_NAME}")
 
     version_before = youtube_dl.version.__version__
 
-    uv = shutil.which('uv')
+    uv = shutil.which("uv")
     if uv:
-        cmd = [uv, 'pip', 'install', '--upgrade', YT_PKG_NAME]
+        cmd = [uv, "pip", "install", "--upgrade", YT_PKG_NAME]
     else:
-        cmd = [sys.executable, '-m', 'pip', 'install', '--upgrade', YT_PKG_NAME]
+        cmd = [sys.executable, "-m", "pip", "install", "--upgrade", YT_PKG_NAME]
 
     subprocess.check_call(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -104,18 +109,18 @@ def update() -> str:
 
 class Dir(object):
     def __init__(self, path: str) -> None:
-        self.name = os.path.basename(path.strip('/'))
+        self.name = os.path.basename(path.strip("/"))
         self.fullpath = path
-        self.subdirs: dict[str, 'Dir'] = {}
+        self.subdirs: dict[str, "Dir"] = {}
         self.files: list[str] = []
 
     def add_file(self, file: str) -> bool:
-        if file.startswith(self.name + '/'):
-            file = file.replace(self.name + '/', '', 1)
+        if file.startswith(self.name + "/"):
+            file = file.replace(self.name + "/", "", 1)
 
-        if '/' in file:
+        if "/" in file:
             # This file is in a subdir
-            subdir = file.split('/')[0]
+            subdir = file.split("/")[0]
             if subdir in self.subdirs:
                 self.subdirs[subdir].add_file(file)
             else:
@@ -125,14 +130,16 @@ class Dir(object):
             self.files.append(file)
         return True
 
-    def get_subdirs(self, path: str | None = None) -> list[str] | dict[str, 'Dir']:
-        subdirs: list[str] | dict[str, 'Dir'] = []
-        if path and path != '' and path != './':
-            subdir = path.split('/')[0]
+    def get_subdirs(self, path: str | None = None) -> list[str] | dict[str, "Dir"]:
+        subdirs: list[str] | dict[str, "Dir"] = []
+        if path and path != "" and path != "./":
+            subdir = path.split("/")[0]
             if subdir in self.subdirs:
-                searchpath = '/'.join(path.split('/')[1::])
+                searchpath = "/".join(path.split("/")[1::])
                 subdirs = self.subdirs[subdir].get_subdirs(searchpath)
-                subdirs = list(map(lambda subsubdir: os.path.join(subdir, subsubdir), subdirs))
+                subdirs = list(
+                    map(lambda subsubdir: os.path.join(subdir, subsubdir), subdirs)
+                )
         else:
             subdirs = self.subdirs
 
@@ -140,26 +147,30 @@ class Dir(object):
 
     def get_subdirs_recursively(self, path: str | None = None) -> list[str]:
         subdirs: list[str] = []
-        if path and path != '' and path != './':
-            subdir = path.split('/')[0]
+        if path and path != "" and path != "./":
+            subdir = path.split("/")[0]
             if subdir in self.subdirs:
-                searchpath = '/'.join(path.split('/')[1::])
+                searchpath = "/".join(path.split("/")[1::])
                 subdirs = self.subdirs[subdir].get_subdirs_recursively(searchpath)
         else:
             subdirs = list(self.subdirs.keys())
 
             for key, val in self.subdirs.items():
-                subdirs.extend(map(lambda subdir: key + '/' + subdir, val.get_subdirs_recursively()))
+                subdirs.extend(
+                    map(
+                        lambda subdir: key + "/" + subdir, val.get_subdirs_recursively()
+                    )
+                )
 
         subdirs.sort()
         return subdirs
 
     def get_files(self, path: str | None = None) -> list[str]:
         files: list[str] = []
-        if path and path != '' and path != './':
-            subdir = path.split('/')[0]
+        if path and path != "" and path != "./":
+            subdir = path.split("/")[0]
             if subdir in self.subdirs:
-                searchpath = '/'.join(path.split('/')[1::])
+                searchpath = "/".join(path.split("/")[1::])
                 files = self.subdirs[subdir].get_files(searchpath)
         else:
             files = self.files
@@ -168,28 +179,31 @@ class Dir(object):
 
     def get_files_recursively(self, path: str | None = None) -> list[str]:
         files: list[str] = []
-        if path and path != '' and path != './':
-            subdir = path.split('/')[0]
+        if path and path != "" and path != "./":
+            subdir = path.split("/")[0]
             if subdir in self.subdirs:
-                searchpath = '/'.join(path.split('/')[1::])
+                searchpath = "/".join(path.split("/")[1::])
                 files = self.subdirs[subdir].get_files_recursively(searchpath)
         else:
             files = self.files
 
             for key, val in self.subdirs.items():
-                files.extend(map(lambda file: key + '/' + file, val.get_files_recursively()))
+                files.extend(
+                    map(lambda file: key + "/" + file, val.get_files_recursively())
+                )
 
         return files
 
     def render_text(self, ident: int = 0) -> None:
-        print('{}{}/'.format(' ' * (ident * 4), self.name))
+        print("{}{}/".format(" " * (ident * 4), self.name))
         for key, val in self.subdirs.items():
             val.render_text(ident + 1)
         for file in self.files:
-            print('{}{}'.format(' ' * (ident + 1) * 4, file))
+            print("{}{}".format(" " * (ident + 1) * 4, file))
 
 
 # Parse the html from the message to get the URL
+
 
 def get_url_from_input(string: str) -> str:
     string = string.strip()
@@ -208,49 +222,67 @@ def get_url_from_input(string: str) -> str:
         return ""
 
 
-def youtube_search(query: str, config: ConfigParser) -> list[list[str]] | bool:
+def youtube_search(query: str, config: ConfigParser) -> list[list[str]]:
     global log
 
     try:
-        cookie_file = config.get('youtube_dl', 'cookie_file')
+        cookie_file = config.get("youtube_dl", "cookie_file")
         cookie = parse_cookie_file(cookie_file) if cookie_file else {}
-        r = requests.get("https://www.youtube.com/results", cookies=cookie,
-                         params={'search_query': query}, timeout=5)
+        r = requests.get(
+            "https://www.youtube.com/results",
+            cookies=cookie,
+            params={"search_query": query},
+            timeout=5,
+        )
         result_json_match = re.findall(r">var ytInitialData = (.*?);</script>", r.text)
 
         if not len(result_json_match):
             log.error("util: can not interpret youtube search web page")
-            return False
+            return []
 
         result_big_json = json.loads(result_json_match[0])
         results = []
         try:
-            for item in result_big_json['contents']['twoColumnSearchResultsRenderer']\
-                    ['primaryContents']['sectionListRenderer']['contents'][0]\
-                    ['itemSectionRenderer']['contents']:
-                if 'videoRenderer' not in item:
+            for item in result_big_json["contents"]["twoColumnSearchResultsRenderer"][
+                "primaryContents"
+            ]["sectionListRenderer"]["contents"][0]["itemSectionRenderer"]["contents"]:
+                if "videoRenderer" not in item:
                     continue
-                video_info = item['videoRenderer']
-                title = video_info['title']['runs'][0]['text']
-                video_id = video_info['videoId']
-                uploader = video_info['ownerText']['runs'][0]['text']
+                video_info = item["videoRenderer"]
+                title = video_info["title"]["runs"][0]["text"]
+                video_id = video_info["videoId"]
+                uploader = video_info["ownerText"]["runs"][0]["text"]
                 results.append([video_id, title, uploader])
-        except (json.JSONDecodeError, KeyError):
+        except json.JSONDecodeError, KeyError:
             log.error("util: can not interpret youtube search web page")
-            return False
+            return []
 
         return results
 
-    except (requests.exceptions.ConnectionError, requests.exceptions.HTTPError, requests.exceptions.Timeout):
+    except (
+        requests.exceptions.ConnectionError,
+        requests.exceptions.HTTPError,
+        requests.exceptions.Timeout,
+    ):
         error_traceback = traceback.format_exc().split("During")[0]
         log.error("util: youtube query failed with error:\n %s" % error_traceback)
-        return False
+        return []
 
 
 def get_media_duration(path: str, **popen_options) -> float:
-    command = ("ffprobe", "-v", "quiet", "-show_entries", "format=duration",
-               "-of", "default=noprint_wrappers=1:nokey=1", path)
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **popen_options)
+    command = (
+        "ffprobe",
+        "-v",
+        "quiet",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        path,
+    )
+    process = subprocess.Popen(
+        command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **popen_options
+    )
     stdout, stderr = process.communicate()
 
     try:
@@ -263,7 +295,9 @@ def get_media_duration(path: str, **popen_options) -> float:
 
 
 def parse_time(human: str) -> float:
-    if match := re.search("(?:(\\d\\d):)?(?:(\\d\\d):)?(\\d+(?:\\.\\d*)?)", human, flags=re.IGNORECASE):
+    if match := re.search(
+        "(?:(\\d\\d):)?(?:(\\d\\d):)?(\\d+(?:\\.\\d*)?)", human, flags=re.IGNORECASE
+    ):
         if match[1] is None and match[2] is None:
             return float(match[3])
         elif match[2] is None:
@@ -283,9 +317,20 @@ def format_time(seconds: float) -> str:
 
 
 def parse_file_size(human: str) -> int:
-    units = {"B": 1, "KB": 1024, "MB": 1024 * 1024, "GB": 1024 * 1024 * 1024, "TB": 1024 * 1024 * 1024 * 1024,
-             "K": 1024, "M": 1024 * 1024, "G": 1024 * 1024 * 1024, "T": 1024 * 1024 * 1024 * 1024}
-    if match := re.search("(\\d+(?:\\.\\d*)?)\\s*([A-Za-z]+)", human, flags=re.IGNORECASE):
+    units = {
+        "B": 1,
+        "KB": 1024,
+        "MB": 1024 * 1024,
+        "GB": 1024 * 1024 * 1024,
+        "TB": 1024 * 1024 * 1024 * 1024,
+        "K": 1024,
+        "M": 1024 * 1024,
+        "G": 1024 * 1024 * 1024,
+        "T": 1024 * 1024 * 1024 * 1024,
+    }
+    if match := re.search(
+        "(\\d+(?:\\.\\d*)?)\\s*([A-Za-z]+)", human, flags=re.IGNORECASE
+    ):
         num = float(match[1])
         unit = match[2].upper()
         if unit in units:
@@ -313,26 +358,30 @@ def is_token_expired(user_dict: dict[str, Any], ttl_seconds: int) -> bool:
     if ttl_seconds <= 0:
         return False
 
-    created = user_dict.get('token_created')
+    created = user_dict.get("token_created")
     if not created:
         return True
     try:
         created_dt = datetime.datetime.fromisoformat(created)
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         return True
 
-    return (datetime.datetime.now() - created_dt) > datetime.timedelta(seconds=ttl_seconds)
+    return (datetime.datetime.now() - created_dt) > datetime.timedelta(
+        seconds=ttl_seconds
+    )
 
 
 def get_salted_password_hash(password: str) -> tuple[str, str]:
     salt = os.urandom(10)
-    hashed = hashlib.pbkdf2_hmac('sha1', password.encode("utf-8"), salt, 100000)
+    hashed = hashlib.pbkdf2_hmac("sha1", password.encode("utf-8"), salt, 100000)
 
     return hashed.hex(), salt.hex()
 
 
 def verify_password(password: str, salted_hash: str, salt: str) -> bool:
-    hashed = hashlib.pbkdf2_hmac('sha1', password.encode("utf-8"), bytearray.fromhex(salt), 100000)
+    hashed = hashlib.pbkdf2_hmac(
+        "sha1", password.encode("utf-8"), bytearray.fromhex(salt), 100000
+    )
     if hashed.hex() == salted_hash:
         return True
     return False
@@ -340,7 +389,7 @@ def verify_password(password: str, salted_hash: str, salt: str) -> bool:
 
 def get_supported_language() -> list[Any]:
     root_dir = os.path.dirname(__file__)
-    lang_files = os.listdir(os.path.join(root_dir, 'lang'))
+    lang_files = os.listdir(os.path.join(root_dir, "lang"))
     lang_list = []
     for lang_file in lang_files:
         match = re.search("([a-z]{2}_[A-Z]{2})\\.json", lang_file)
@@ -353,12 +402,12 @@ def get_supported_language() -> list[Any]:
 def set_logging_formatter(handler: logging.Handler, logging_level: int) -> None:
     if logging_level == logging.DEBUG:
         formatter = logging.Formatter(
-            "[%(asctime)s] > [%(threadName)s] > "
-            "[%(filename)s:%(lineno)d] %(message)s"
+            "[%(asctime)s] > [%(threadName)s] > [%(filename)s:%(lineno)d] %(message)s"
         )
     else:
         formatter = logging.Formatter(
-            '[%(asctime)s %(levelname)s] %(message)s', "%b %d %H:%M:%S")
+            "[%(asctime)s %(levelname)s] %(message)s", "%b %d %H:%M:%S"
+        )
 
     handler.setFormatter(formatter)
 
@@ -373,7 +422,7 @@ def get_snapshot_version() -> str:
         try:
             ret = subprocess.check_output(["git", "describe", "--tags"]).strip()
             git_ver = ret.decode("utf-8")
-        except (FileNotFoundError, subprocess.CalledProcessError):
+        except FileNotFoundError, subprocess.CalledProcessError:
             try:
                 with open(os.path.join(root_dir, ".git/refs/heads/master")) as f:
                     git_ver = "g" + f.read()[:7]
@@ -387,6 +436,7 @@ def get_snapshot_version() -> str:
 
     from importlib.metadata import PackageNotFoundError
     from importlib.metadata import version as pkg_version
+
     try:
         ver = pkg_version("botamusique")
     except PackageNotFoundError:
@@ -399,14 +449,19 @@ def get_snapshot_version() -> str:
 
 
 class LoggerIOWrapper(io.TextIOWrapper):
-    def __init__(self, logger: logging.Logger, logging_level: int, fallback_io_buffer: io.RawIOBase) -> None:
+    def __init__(
+        self,
+        logger: logging.Logger,
+        logging_level: int,
+        fallback_io_buffer: io.RawIOBase,
+    ) -> None:
         super().__init__(fallback_io_buffer, write_through=True)
         self.logger = logger
         self.logging_level = logging_level
 
     def write(self, text: str | bytes) -> int:
         if isinstance(text, bytes):
-            msg = text.decode('utf-8').rstrip()
+            msg = text.decode("utf-8").rstrip()
             self.logger.log(self.logging_level, msg)
             return super().write(msg + "\n")
         else:
@@ -415,7 +470,9 @@ class LoggerIOWrapper(io.TextIOWrapper):
 
 
 class VolumeHelper:
-    def __init__(self, plain_volume: float = 0, ducking_plain_volume: float = 0) -> None:
+    def __init__(
+        self, plain_volume: float = 0, ducking_plain_volume: float = 0
+    ) -> None:
         self.plain_volume_set: float = 0
         self.plain_ducking_volume_set: float = 0
         self.volume_set: float = 0
@@ -449,12 +506,12 @@ def get_size_folder(path: str) -> int:
     global log
 
     folder_size = 0
-    for (path, dirs, files) in os.walk(path):
+    for path, dirs, files in os.walk(path):
         for file in files:
             filename = os.path.join(path, file)
             try:
                 folder_size += os.path.getsize(filename)
-            except (FileNotFoundError, OSError):
+            except FileNotFoundError, OSError:
                 continue
     return int(folder_size / (1024 * 1024))
 
@@ -465,17 +522,17 @@ def clear_tmp_folder(path: str, size: int) -> None:
     if size == -1:
         return
     elif size == 0:
-        for (path, dirs, files) in os.walk(path):
+        for path, dirs, files in os.walk(path):
             for file in files:
                 filename = os.path.join(path, file)
                 try:
                     os.remove(filename)
-                except (FileNotFoundError, OSError):
+                except FileNotFoundError, OSError:
                     continue
     else:
         if get_size_folder(path=path) > size:
             all_files = ""
-            for (path, dirs, files) in os.walk(path):
+            for path, dirs, files in os.walk(path):
                 all_files = [os.path.join(path, file) for file in files]
                 # exclude invalid symlinks (linux)
                 all_files = [file for file in all_files if os.path.exists(file)]
@@ -491,16 +548,18 @@ def clear_tmp_folder(path: str, size: int) -> None:
                         log.debug("Removing " + f)
                         try:
                             os.remove(os.path.join(path, f))
-                        except (FileNotFoundError, OSError):
+                        except FileNotFoundError, OSError:
                             continue
                     return
 
 
-def check_extra_config(config: ConfigParser, template: ConfigParser) -> list[tuple[str, str]]:
+def check_extra_config(
+    config: ConfigParser, template: ConfigParser
+) -> list[tuple[str, str]]:
     extra: list[tuple[str, str]] = []
 
     for key in config.sections():
-        if key in ['radio']:
+        if key in ["radio"]:
             continue
         for opt in config.options(key):
             if not template.has_option(key, opt):
@@ -513,9 +572,9 @@ def parse_cookie_file(cookiefile: str) -> dict[str, str]:
     # https://stackoverflow.com/a/54659484/1584825
 
     cookies = {}
-    with open(cookiefile, 'r') as fp:
+    with open(cookiefile, "r") as fp:
         for line in fp:
-            if not re.match(r'^#', line):
-                lineFields = line.strip().split('\t')
+            if not re.match(r"^#", line):
+                lineFields = line.strip().split("\t")
                 cookies[lineFields[5]] = lineFields[6]
     return cookies

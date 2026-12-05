@@ -26,16 +26,18 @@ class BaseItem:
         self.keywords = ""
         self.duration = 0
         self.version = 0  # if version increase, wrapper will re-save this item
-        self.ready = "pending"  # pending - is_valid() -> validated - prepare() -> yes, failed
+        self.ready = (
+            "pending"  # pending - is_valid() -> validated - prepare() -> yes, failed
+        )
 
     def _load_base_from_dict(self, d: dict[str, Any]) -> None:
-        self.id = d['id']
-        self.ready = d['ready']
-        self.tags = d['tags']
-        self.title = d['title']
-        self.path = d['path']
-        self.keywords = d['keywords']
-        self.duration = d['duration']
+        self.id = d["id"]
+        self.ready = d["ready"]
+        self.tags = d["tags"]
+        self.title = d["title"]
+        self.path = d["path"]
+        self.keywords = d["keywords"]
+        self.duration = d["duration"]
 
     def is_ready(self) -> bool:
         return True if self.ready == "yes" else False
@@ -43,7 +45,7 @@ class BaseItem:
     def is_failed(self) -> bool:
         return True if self.ready == "failed" else False
 
-    def validate(self) -> None:
+    def validate(self) -> bool:
         raise ValidationFailedError(None)
 
     def uri(self) -> str:
@@ -85,11 +87,13 @@ class BaseItem:
         return ""
 
     def to_dict(self) -> dict[str, Any]:
-        return {"type": self.type,
-                "id": self.id,
-                "ready": self.ready,
-                "title": self.title,
-                "path": self.path,
-                "tags": self.tags,
-                "keywords": self.keywords,
-                "duration": self.duration}
+        return {
+            "type": self.type,
+            "id": self.id,
+            "ready": self.ready,
+            "title": self.title,
+            "path": self.path,
+            "tags": self.tags,
+            "keywords": self.keywords,
+            "duration": self.duration,
+        }
