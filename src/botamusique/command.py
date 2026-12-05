@@ -1230,7 +1230,7 @@ def cmd_list(
             index = len(dir_matches) + offset + 1
             msgs.append(
                 "<li><b>{:d}</b> - <b>{:s}</b> ({:s})</li>".format(
-                    index, file["title"], file["path"]
+                    index, escape(file["title"]), escape(file["path"])
                 )
             )
         msgs.append("</ul>")
@@ -1265,7 +1265,7 @@ def cmd_list_file(
                 break
             msgs.append(
                 "<li><b>{:d}</b> - <b>{:s}</b> ({:s})</li>".format(
-                    index + 1, file["title"], file["path"]
+                    index + 1, escape(file["title"]), escape(file["path"])
                 )
             )
 
@@ -1648,7 +1648,7 @@ def _add_shortlist_entry(
     if msgs is not None:
         msgs.append(
             "<li>[{}] <b>{}</b></li>".format(
-                music_wrapper.item().type, music_wrapper.item().title
+                escape(music_wrapper.item().type), escape(music_wrapper.item().title)
             )
         )
 

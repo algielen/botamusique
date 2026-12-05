@@ -277,6 +277,29 @@ def test_shortlist_plays_folder_contents(combined_listing, monkeypatch):
     assert '[folder]' in ''.join(send_channel.call_args.args[1])
 
 
+def test_shortlist_and_list_escape_file_names(combined_listing, monkeypatch):
+    bot, run = combined_listing
+    bot.music_db.query_music.return_value = [
+        {'type': 'file', 'id': '0', 'title': '<img src=x onerror=alert(1)>', 'path': 'a/<b>.mp3'},
+    ]
+    output = run()
+    assert '<img src=x' not in output
+    assert '&lt;img src=x onerror=alert(1)&gt;' in output
+    assert 'a/&lt;b&gt;.mp3' in output
+
+    wrapper = MagicMock()
+    wrapper.item.return_value.type = 'file'
+    wrapper.item.return_value.title = '<img src=x onerror=alert(1)>'
+    bot.cache.get_cached_wrapper_from_scrap.return_value = wrapper
+    send_channel = MagicMock()
+    monkeypatch.setattr(command, 'send_multi_lines_in_channel', send_channel)
+    monkeypatch.setattr(command, 'send_item_added_message', MagicMock())
+    command.cmd_shortlist(bot, 'listener', None, 'sl', '*')
+    sl_output = ''.join(send_channel.call_args.args[1])
+    assert '<img src=x' not in sl_output
+    assert '&lt;img src=x onerror=alert(1)&gt;' in sl_output
+
+
 def test_shortlist_star_plays_folder_and_file_entries(combined_listing, monkeypatch):
     bot, run = combined_listing
     (Path(bot.music_folder) / 'Zulu').mkdir()
