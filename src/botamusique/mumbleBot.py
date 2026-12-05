@@ -385,7 +385,7 @@ class MumbleBot:
     @property
     def myself(self) -> Any:
         """The bot's own user object; only available once connected."""
-        myself = self.myself
+        myself = self.mumble.users.myself
         if myself is None:
             raise RuntimeError("bot is not connected to a mumble server")
         return myself
