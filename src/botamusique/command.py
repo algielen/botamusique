@@ -1135,9 +1135,16 @@ def _list_dir_entries(bot: MumbleBot) -> list[tuple[str, str]]:
     paths = {_collapse_single_subdir(local, path) for path in local.folders().values()}
     registry = json.loads(bot.db.get("library", "folders", fallback="{}"))
     aliases = {path: label for label, path in registry.items()}
-    folders = [
-        (path, "." if path == "." else aliases.get(path, path)) for path in paths
-    ]
+    folders = []
+    for path in paths:
+        if path == ".":
+            folders.append((path, "."))
+        elif "/" in path:
+            # Subfolders are always named parent/subfolder; a bare label
+            # would not be explicit enough without the parent.
+            folders.append((path, path))
+        else:
+            folders.append((path, aliases.get(path, path)))
     folders.sort(key=lambda entry: (entry[0] != ".", entry[1]))
     return folders
 

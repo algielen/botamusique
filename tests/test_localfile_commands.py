@@ -105,6 +105,29 @@ def test_list_dir_keeps_folder_that_also_contains_files(folder_listing):
     assert 'Other/Sub' in output
 
 
+def test_list_dir_names_subfolders_as_parent_subfolder(folder_listing):
+    bot, run = folder_listing
+    root = Path(bot.music_folder)
+    (root / 'Marty Robbins' / 'Album One').mkdir(parents=True)
+    (root / 'Marty Robbins' / 'Album Two').mkdir(parents=True)
+    # A label on a subfolder must not hide the parent prefix.
+    bot.db.get.return_value = json.dumps({'Album One': 'Marty Robbins/Album One'})
+    output = run()
+    assert '<b>Marty Robbins</b>' in output
+    assert 'Marty Robbins/Album One' in output
+    assert 'Marty Robbins/Album Two' in output
+    assert '<b>Album One</b>' not in output
+    assert [e['path'] for e in command.song_shortlist] == [
+        '.',
+        'Marty Robbins',
+        'Marty Robbins/Album One',
+        'Marty Robbins/Album Two',
+    ]
+    # Regex filters match the displayed parent/subfolder name.
+    assert 'Marty Robbins/Album Two' in run('Album Two')
+    assert 'Album One' not in run('Album Two')
+
+
 def test_list_folder_labels_filter_and_escaping(folder_listing):
     bot, run = folder_listing
     root = Path(bot.music_folder)
