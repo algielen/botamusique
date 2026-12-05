@@ -19,6 +19,9 @@ class BaseItem:
         self.id = ""
         self.title = ""
         self.path = ""
+        self.url = ""
+        self.artist = ""
+        self.thumbnail: str | None = None
         self.tags: list[str] = []
         self.keywords = ""
         self.duration = 0

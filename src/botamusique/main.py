@@ -289,7 +289,6 @@ def start_web_interface(addr: str, port: int, bot: MumbleBot) -> None:
 
     flask_secret = warn_insecure_webinterface(bot, addr)
 
-    interface.init_app()
     interface.set_bot(bot)
     interface.init_proxy()
     interface.web.secret_key = flask_secret

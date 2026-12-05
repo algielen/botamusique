@@ -9,9 +9,10 @@ import tempfile
 import time
 import uuid
 import zipfile
+from collections.abc import Iterable, MutableMapping
 from functools import wraps
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, cast
 
 from flask import (
     Blueprint,
@@ -26,6 +27,7 @@ from flask import (
     session,
 )
 from werkzeug.utils import secure_filename
+from werkzeug.wrappers import Response as WerkzeugResponse
 
 from botamusique import media, util
 from botamusique.database import Condition
@@ -37,6 +39,7 @@ from botamusique.localfiles import (
 )
 from botamusique.media.file import FileItem
 from botamusique.media.item import BaseItem
+from botamusique.media.playlist import get_playlist
 from botamusique.media.radio import RadioItem
 from botamusique.media.url import URLItem
 from botamusique.media.url_from_playlist import PlaylistURLItem
@@ -47,6 +50,12 @@ _bot: MumbleBot | None = None
 def set_bot(bot: MumbleBot) -> None:
     global _bot
     _bot = bot
+
+
+def get_bot() -> MumbleBot:
+    if _bot is None:
+        raise RuntimeError("web interface used before set_bot() was called")
+    return _bot
 
 
 class ReverseProxied(object):
@@ -67,10 +76,10 @@ class ReverseProxied(object):
     :param app: the WSGI application
     """
 
-    def __init__(self, app: Any) -> None:
+    def __init__(self, app: Callable[..., Iterable[bytes]]) -> None:
         self.app = app
 
-    def __call__(self, environ: dict[str, Any], start_response: Any) -> Any:
+    def __call__(self, environ: MutableMapping[str, Any], start_response: Callable[..., Any]) -> Iterable[bytes]:
         script_name = environ.get('HTTP_X_SCRIPT_NAME', '')
         if script_name:
             environ['SCRIPT_NAME'] = script_name
@@ -88,25 +97,19 @@ class ReverseProxied(object):
 
 
 root_dir = Path(__file__).parent
-web: Flask | None = None
 bp = Blueprint('main', __name__)
+web: Flask = Flask(
+    __name__,
+    template_folder=root_dir.joinpath("web"),
+    static_folder=root_dir.joinpath("static"),
+)
 log = logging.getLogger("bot")
 user = 'Remote Control'
 
 
-def init_app() -> None:
-    global web
-    web = Flask(
-        __name__,
-        template_folder=root_dir.joinpath("web"),
-        static_folder=root_dir.joinpath("static"),
-    )
-    web.register_blueprint(bp)
-
-
 def init_proxy() -> None:
-    global web
-    if _bot.is_proxied:
+    bot = get_bot()
+    if bot.is_proxied:
         web.wsgi_app = ReverseProxied(web.wsgi_app)
 
 
@@ -117,17 +120,18 @@ def check_auth(username: str, password: str) -> bool:
     """This function is called to check if a username /
     password combination is valid.
     """
+    bot = get_bot()
 
-    conf_user = _bot.config.get("webinterface", "user")
-    conf_password = _bot.config.get("webinterface", "password")
+    conf_user = bot.config.get("webinterface", "user")
+    conf_password = bot.config.get("webinterface", "password")
     # Require both to be configured: otherwise an empty configured password
     # would let a client authenticate with empty Basic-auth credentials.
     if conf_user and conf_password and username == conf_user and password == conf_password:
         return True
 
-    web_users = json.loads(_bot.db.get("privilege", "web_access", fallback='[]'))
+    web_users = json.loads(bot.db.get("privilege", "web_access", fallback='[]'))
     if username in web_users:
-        user_dict = json.loads(_bot.db.get("user", username, fallback='{}'))
+        user_dict = json.loads(bot.db.get("user", username, fallback='{}'))
         if 'password' in user_dict and 'salt' in user_dict and \
                 util.verify_password(password, user_dict['password'], user_dict['salt']):
             return True
@@ -150,23 +154,24 @@ banned_ip = []
 def requires_auth(f: Callable[..., Any]) -> Callable[..., Any]:
     @wraps(f)
     def decorated(*args: Any, **kwargs: Any) -> Any:
+        bot = get_bot()
         global log, user, bad_access_count, banned_ip
 
         if request.remote_addr in banned_ip:
             abort(403)
 
-        auth_method = _bot.config.get("webinterface", "auth_method")
+        auth_method = bot.config.get("webinterface", "auth_method")
 
         if auth_method == 'password':
             auth = request.authorization
             if auth:
-                user = auth.username
-                if not check_auth(auth.username, auth.password):
+                user = auth.username or ""
+                if not check_auth(auth.username or "", auth.password or ""):
                     if request.remote_addr in bad_access_count:
                         bad_access_count[request.remote_addr] += 1
                         log.info(f"web: failed login attempt, user: {auth.username}, from ip {request.remote_addr}."
                                  f"{bad_access_count[request.remote_addr]} attempts.")
-                        if bad_access_count[request.remote_addr] > _bot.config.getint("webinterface", "max_attempts",
+                        if bad_access_count[request.remote_addr] > bot.config.getint("webinterface", "max_attempts",
                                                                                      fallback=10):
                             banned_ip.append(request.remote_addr)
                             log.info(f"web: access banned for {request.remote_addr}")
@@ -177,7 +182,7 @@ def requires_auth(f: Callable[..., Any]) -> Callable[..., Any]:
             else:
                 return authenticate()
         if auth_method == 'token':
-            ttl = _bot.config.getint("webinterface", "token_ttl", fallback=604800)
+            ttl = bot.config.getint("webinterface", "token_ttl", fallback=604800)
 
             if 'user' in session and 'token' not in request.args:
                 # Resume an existing browser session, but only while it still
@@ -186,7 +191,7 @@ def requires_auth(f: Callable[..., Any]) -> Callable[..., Any]:
                 # revoked token (which overwrites the stored hash) kills any
                 # session minted from the old one, instead of the signed
                 # cookie outliving the token it was minted from.
-                sess_info = _bot.db.get("user", session['user'], fallback=None)
+                sess_info = bot.db.get("user", session['user'], fallback=None)
                 user_dict = json.loads(sess_info) if sess_info else {}
                 if user_dict and session.get('token') == user_dict.get('token') \
                         and not util.is_token_expired(user_dict, ttl):
@@ -196,16 +201,16 @@ def requires_auth(f: Callable[..., Any]) -> Callable[..., Any]:
                 session.pop('token', None)
 
             elif 'token' in request.args:
-                token = request.args.get('token')
+                token = request.args['token']
                 token_hash = util.hash_token(token)
-                token_user = _bot.db.get("web_token", token_hash, fallback=None)
+                token_user = bot.db.get("web_token", token_hash, fallback=None)
                 if token_user is not None:
-                    user_info = _bot.db.get("user", token_user, fallback=None)
+                    user_info = bot.db.get("user", token_user, fallback=None)
                     user_dict = json.loads(user_info) if user_info else {}
                     if not util.is_token_expired(user_dict, ttl):
                         user = token_user
                         user_dict['IP'] = request.remote_addr
-                        _bot.db.set("user", token_user, json.dumps(user_dict))
+                        bot.db.set("user", token_user, json.dumps(user_dict))
 
                         log.debug(
                             f"web: new user access, token validated for the user: {token_user}, from ip {request.remote_addr}.")
@@ -214,7 +219,7 @@ def requires_auth(f: Callable[..., Any]) -> Callable[..., Any]:
                         return f(*args, **kwargs)
 
                     # Expired token: revoke it so the stale link stops working.
-                    _bot.db.remove_option("web_token", token_hash)
+                    bot.db.remove_option("web_token", token_hash)
                     log.info(f"web: expired token for user {token_user} from ip {request.remote_addr}.")
 
                 # A token was supplied but is invalid or expired: count it as a
@@ -224,46 +229,34 @@ def requires_auth(f: Callable[..., Any]) -> Callable[..., Any]:
                     bad_access_count[request.remote_addr] += 1
                     log.info(f"web: bad token from ip {request.remote_addr}, "
                              f"{bad_access_count[request.remote_addr]} attempts.")
-                    if bad_access_count[request.remote_addr] > _bot.config.getint("webinterface", "max_attempts"):
+                    if bad_access_count[request.remote_addr] > bot.config.getint("webinterface", "max_attempts"):
                         banned_ip.append(request.remote_addr)
                         log.info(f"web: access banned for {request.remote_addr}")
                 else:
                     bad_access_count[request.remote_addr] = 1
                     log.info(f"web: bad token from ip {request.remote_addr}.")
 
-            return render_template(f'need_token.{_bot.config.get('bot', 'language')}.html',
-                                   name=_bot.config.get('bot', 'username'),
-                                   command=f"{_bot.config.get('commands', 'command_symbol')[0]}"
-                                           f"{_bot.config.get('commands', 'requests_webinterface_access')}")
+            return render_template(f'need_token.{bot.config.get('bot', 'language')}.html',
+                                   name=bot.config.get('bot', 'username'),
+                                   command=f"{bot.config.get('commands', 'command_symbol')[0]}"
+                                           f"{bot.config.get('commands', 'requests_webinterface_access')}")
 
         return f(*args, **kwargs)
 
     return decorated
 
 
+_TAG_COLORS = ("primary", "secondary", "success", "danger", "warning", "info", "light", "dark")
+
+
 def tag_color(tag: str) -> str:
-    num = hash(tag) % 8
-    if num == 0:
-        return "primary"
-    elif num == 1:
-        return "secondary"
-    elif num == 2:
-        return "success"
-    elif num == 3:
-        return "danger"
-    elif num == 4:
-        return "warning"
-    elif num == 5:
-        return "info"
-    elif num == 6:
-        return "light"
-    elif num == 7:
-        return "dark"
+    return _TAG_COLORS[hash(tag) % 8]
 
 
 def build_tags_color_lookup() -> dict[str, str]:
+    bot = get_bot()
     color_lookup = {}
-    for tag in _bot.music_db.query_all_tags():
+    for tag in bot.music_db.query_all_tags():
         color_lookup[tag] = tag_color(tag)
 
     return color_lookup
@@ -275,16 +268,18 @@ def get_all_dirs() -> list[str]:
 
 def local_folders() -> dict[str, str]:
     """Resolve public folder labels through server-owned storage metadata."""
-    paths = set(LocalFiles(_bot.music_folder).folders().values())
-    registry = json.loads(_bot.db.get('library', 'folders', fallback='{}'))
+    bot = get_bot()
+    paths = set(LocalFiles(bot.music_folder).folders().values())
+    registry = json.loads(bot.db.get('library', 'folders', fallback='{}'))
     aliases = {path: label for label, path in registry.items()}
     return {aliases.get(path, path): path for path in sorted(paths)}
 
 
 def delete_local_item(item) -> None:
+    bot = get_bot()
     if item.type == 'file':
         try:
-            LocalFiles(_bot.music_folder).delete(item.path)
+            LocalFiles(bot.music_folder).delete(item.path)
         except FileNotFoundError:
             pass
         except (OSError, UnsafePath):
@@ -292,11 +287,12 @@ def delete_local_item(item) -> None:
 
 
 def validate_item_storage(item) -> None:
+    bot = get_bot()
     try:
         if item.type == 'file':
-            store, name = LocalFiles(_bot.music_folder), item.path
+            store, name = LocalFiles(bot.music_folder), item.path
         elif item.type == 'url':
-            store, name = cache_location(_bot.cache.tmp_folder, item.path)
+            store, name = cache_location(bot.cache.tmp_folder, item.path)
         else:
             return
         with store.open(name):
@@ -309,10 +305,11 @@ def validate_item_storage(item) -> None:
 
 
 def media_source(item):
+    bot = get_bot()
     if item['type'] == 'file':
-        return LocalFiles(_bot.music_folder).open(item['path'])
+        return LocalFiles(bot.music_folder).open(item['path'])
     if item['type'] == 'url':
-        store, name = cache_location(_bot.cache.tmp_folder, item['path'])
+        store, name = cache_location(bot.cache.tmp_folder, item['path'])
         return store.open(name)
     abort(404)
 
@@ -320,9 +317,10 @@ def media_source(item):
 @bp.route("/", methods=["GET"])
 @requires_auth
 def index() -> str:
+    bot = get_bot()
     return open(
         root_dir.joinpath(
-            f"web/index.{_bot.config.get('bot', 'language')}.html"
+            f"web/index.{bot.config.get('bot', 'language')}.html"
         ),
         "r",
     ).read()
@@ -331,7 +329,8 @@ def index() -> str:
 @bp.route("/playlist", methods=['GET'])
 @requires_auth
 def playlist() -> Response:
-    if len(_bot.playlist) == 0:
+    bot = get_bot()
+    if len(bot.playlist) == 0:
         return jsonify({
             'items': [],
             'current_index': -1,
@@ -347,14 +346,14 @@ def playlist() -> Response:
         _from = int(request.args['range_from'])
         _to = int(request.args['range_to'])
     else:
-        if _bot.playlist.current_index - int(DEFAULT_DISPLAY_COUNT / 2) > 0:
-            _from = _bot.playlist.current_index - int(DEFAULT_DISPLAY_COUNT / 2)
+        if bot.playlist.current_index - int(DEFAULT_DISPLAY_COUNT / 2) > 0:
+            _from = bot.playlist.current_index - int(DEFAULT_DISPLAY_COUNT / 2)
             _to = _from - 1 + DEFAULT_DISPLAY_COUNT
 
     tags_color_lookup = build_tags_color_lookup()  # TODO: cached this?
     items = []
 
-    for index, item_wrapper in enumerate(_bot.playlist[_from: _to + 1]):
+    for index, item_wrapper in enumerate(bot.playlist[_from: _to + 1]):
         tag_tuples = []
         for tag in item_wrapper.item().tags:
             tag_tuples.append([tag, tags_color_lookup[tag]])
@@ -400,32 +399,33 @@ def playlist() -> Response:
 
     return jsonify({
         'items': items,
-        'current_index': _bot.playlist.current_index,
-        'length': len(_bot.playlist),
+        'current_index': bot.playlist.current_index,
+        'length': len(bot.playlist),
         'start_from': _from
     })
 
 
 def status() -> Response:
-    bot_version = _bot.get_version()
-    if len(_bot.playlist) > 0:
-        return jsonify({'ver': _bot.playlist.version,
-                        'current_index': _bot.playlist.current_index,
+    bot = get_bot()
+    bot_version = bot.get_version()
+    if len(bot.playlist) > 0:
+        return jsonify({'ver': bot.playlist.version,
+                        'current_index': bot.playlist.current_index,
                         'empty': False,
-                        'play': not _bot.is_pause,
-                        'mode': _bot.playlist.mode,
-                        'volume': _bot.volume_helper.plain_volume_set,
-                        'playhead': _bot.playhead,
+                        'play': not bot.is_pause,
+                        'mode': bot.playlist.mode,
+                        'volume': bot.volume_helper.plain_volume_set,
+                        'playhead': bot.playhead,
                         'bot_version': bot_version,
                         })
 
     else:
-        return jsonify({'ver': _bot.playlist.version,
-                        'current_index': _bot.playlist.current_index,
+        return jsonify({'ver': bot.playlist.version,
+                        'current_index': bot.playlist.current_index,
                         'empty': True,
-                        'play': not _bot.is_pause,
-                        'mode': _bot.playlist.mode,
-                        'volume': _bot.volume_helper.plain_volume_set,
+                        'play': not bot.is_pause,
+                        'mode': bot.playlist.mode,
+                        'volume': bot.volume_helper.plain_volume_set,
                         'playhead': 0,
                         'bot_version': bot_version,
                         })
@@ -434,182 +434,184 @@ def status() -> Response:
 @bp.route("/post", methods=['POST'])
 @requires_auth
 def post() -> Response:
+    bot = get_bot()
     global log
 
-    payload = request.get_json() if request.is_json else request.form
+    payload = cast(dict[str, Any], request.get_json() if request.is_json else request.form)
     if payload:
         log.debug("web: Post request from %s (user: %s): %s" % (request.remote_addr, user, str(payload)))
 
         if 'add_item_at_once' in payload:
-            music_wrapper = _bot.cache.get_cached_wrapper_by_id(payload['add_item_at_once'], user)
+            music_wrapper = bot.cache.get_cached_wrapper_by_id(payload['add_item_at_once'], user)
             if music_wrapper:
-                _bot.playlist.insert(_bot.playlist.current_index + 1, music_wrapper)
+                bot.playlist.insert(bot.playlist.current_index + 1, music_wrapper)
                 log.info('web: add to playlist(next): ' + music_wrapper.format_debug_string())
-                if not _bot.is_pause:
-                    _bot.interrupt()
+                if not bot.is_pause:
+                    bot.interrupt()
                 else:
-                    _bot.is_pause = False
+                    bot.is_pause = False
             else:
                 abort(404)
 
         if 'add_item_bottom' in payload:
-            music_wrapper = _bot.cache.get_cached_wrapper_by_id(payload['add_item_bottom'], user)
+            music_wrapper = bot.cache.get_cached_wrapper_by_id(payload['add_item_bottom'], user)
 
             if music_wrapper:
-                _bot.playlist.append(music_wrapper)
+                bot.playlist.append(music_wrapper)
                 log.info('web: add to playlist(bottom): ' + music_wrapper.format_debug_string())
             else:
                 abort(404)
 
         elif 'add_item_next' in payload:
-            music_wrapper = _bot.cache.get_cached_wrapper_by_id(payload['add_item_next'], user)
+            music_wrapper = bot.cache.get_cached_wrapper_by_id(payload['add_item_next'], user)
             if music_wrapper:
-                _bot.playlist.insert(_bot.playlist.current_index + 1, music_wrapper)
+                bot.playlist.insert(bot.playlist.current_index + 1, music_wrapper)
                 log.info('web: add to playlist(next): ' + music_wrapper.format_debug_string())
             else:
                 abort(404)
 
         elif 'add_url' in payload:
-            music_wrapper = _bot.cache.get_cached_wrapper_from_scrap(type='url', url=payload['add_url'], user=user)
-            _bot.playlist.append(music_wrapper)
+            music_wrapper = bot.cache.get_cached_wrapper_from_scrap(type='url', url=payload['add_url'], user=user)
+            bot.playlist.append(music_wrapper)
 
             log.info("web: add to playlist: " + music_wrapper.format_debug_string())
-            if len(_bot.playlist) == 2:
+            if len(bot.playlist) == 2:
                 # If I am the second item on the playlist. (I am the next one!)
-                _bot.async_download_next()
+                bot.async_download_next()
 
         elif 'add_radio' in payload:
             url = payload['add_radio']
-            music_wrapper = _bot.cache.get_cached_wrapper_from_scrap(type='radio', url=url, user=user)
-            _bot.playlist.append(music_wrapper)
+            music_wrapper = bot.cache.get_cached_wrapper_from_scrap(type='radio', url=url, user=user)
+            bot.playlist.append(music_wrapper)
 
             log.info("cmd: add to playlist: " + music_wrapper.format_debug_string())
 
         elif 'delete_music' in payload:
-            music_wrapper = _bot.playlist[int(payload['delete_music'])]
+            music_wrapper = bot.playlist[int(payload['delete_music'])]
             log.info("web: delete from playlist: " + music_wrapper.format_debug_string())
 
-            if len(_bot.playlist) >= int(payload['delete_music']):
+            if len(bot.playlist) >= int(payload['delete_music']):
                 index = int(payload['delete_music'])
 
-                if index == _bot.playlist.current_index:
-                    _bot.playlist.remove(index)
+                if index == bot.playlist.current_index:
+                    bot.playlist.remove(index)
 
-                    if index < len(_bot.playlist):
-                        if not _bot.is_pause:
-                            _bot.interrupt()
-                            _bot.playlist.current_index -= 1
+                    if index < len(bot.playlist):
+                        if not bot.is_pause:
+                            bot.interrupt()
+                            bot.playlist.current_index -= 1
                             # then the bot will move to next item
 
                     else:  # if item deleted is the last item of the queue
-                        _bot.playlist.current_index -= 1
-                        if not _bot.is_pause:
-                            _bot.interrupt()
+                        bot.playlist.current_index -= 1
+                        if not bot.is_pause:
+                            bot.interrupt()
                 else:
-                    _bot.playlist.remove(index)
+                    bot.playlist.remove(index)
 
         elif 'play_music' in payload:
-            music_wrapper = _bot.playlist[int(payload['play_music'])]
+            music_wrapper = bot.playlist[int(payload['play_music'])]
             log.info("web: jump to: " + music_wrapper.format_debug_string())
 
-            if len(_bot.playlist) >= int(payload['play_music']):
-                _bot.play(int(payload['play_music']))
+            if len(bot.playlist) >= int(payload['play_music']):
+                bot.play(int(payload['play_music']))
                 time.sleep(0.1)
         elif 'move_playhead' in payload:
-            if float(payload['move_playhead']) < _bot.playlist.current_item().item().duration:
+            current = bot.playlist.current_item()
+            if current is not None and float(payload['move_playhead']) < current.item().duration:
                 log.info(f"web: move playhead to {float(payload['move_playhead'])} s.")
-                _bot.play(_bot.playlist.current_index, float(payload['move_playhead']))
+                bot.play(bot.playlist.current_index, float(payload['move_playhead']))
 
         elif 'delete_item_from_library' in payload:
             _id = payload['delete_item_from_library']
-            if not _bot.config.getboolean('bot', 'delete_allowed'):
+            if not bot.config.getboolean('bot', 'delete_allowed'):
                 abort(403)
-            item = _bot.cache.get_item_by_id(_id)
+            item = bot.cache.get_item_by_id(_id)
             if item is None:
                 abort(404)
             validate_item_storage(item)
             delete_local_item(item)
-            _bot.playlist.remove_by_id(_id)
+            bot.playlist.remove_by_id(_id)
 
-            _bot.cache.free_and_delete(_id)
+            bot.cache.free_and_delete(_id)
             time.sleep(0.1)
 
         elif 'add_tag' in payload:
-            music_wrappers = _bot.cache.get_cached_wrappers_by_tags([payload['add_tag']], user)
+            music_wrappers = bot.cache.get_cached_wrappers_by_tags([payload['add_tag']], user)
             for music_wrapper in music_wrappers:
                 log.info("cmd: add to playlist: " + music_wrapper.format_debug_string())
-            _bot.playlist.extend(music_wrappers)
+            bot.playlist.extend(music_wrappers)
 
         elif 'action' in payload:
             action = payload['action']
             if action == "random":
-                if _bot.playlist.mode != "random":
-                    _bot.playlist = media.playlist.get_playlist("random", _bot.cache, _bot.db, _bot.music_db, _bot.config, _bot.send_channel_msg, _bot.playlist)
+                if bot.playlist.mode != "random":
+                    bot.playlist = get_playlist("random", bot.cache, bot.db, bot.music_db, bot.config, bot.send_channel_msg, bot.playlist)
                 else:
-                    _bot.playlist.randomize()
-                _bot.interrupt()
-                _bot.db.set('playlist', 'playback_mode', "random")
+                    bot.playlist.randomize()
+                bot.interrupt()
+                bot.db.set('playlist', 'playback_mode', "random")
                 log.info("web: playback mode changed to random.")
             if action == "one-shot":
-                _bot.playlist = media.playlist.get_playlist("one-shot", _bot.cache, _bot.db, _bot.music_db, _bot.config, _bot.send_channel_msg, _bot.playlist)
-                _bot.db.set('playlist', 'playback_mode', "one-shot")
+                bot.playlist = get_playlist("one-shot", bot.cache, bot.db, bot.music_db, bot.config, bot.send_channel_msg, bot.playlist)
+                bot.db.set('playlist', 'playback_mode', "one-shot")
                 log.info("web: playback mode changed to one-shot.")
             if action == "repeat":
-                _bot.playlist = media.playlist.get_playlist("repeat", _bot.cache, _bot.db, _bot.music_db, _bot.config, _bot.send_channel_msg, _bot.playlist)
-                _bot.db.set('playlist', 'playback_mode', "repeat")
+                bot.playlist = get_playlist("repeat", bot.cache, bot.db, bot.music_db, bot.config, bot.send_channel_msg, bot.playlist)
+                bot.db.set('playlist', 'playback_mode', "repeat")
                 log.info("web: playback mode changed to repeat.")
             if action == "autoplay":
-                _bot.playlist = media.playlist.get_playlist("autoplay", _bot.cache, _bot.db, _bot.music_db, _bot.config, _bot.send_channel_msg, _bot.playlist)
-                _bot.db.set('playlist', 'playback_mode', "autoplay")
+                bot.playlist = get_playlist("autoplay", bot.cache, bot.db, bot.music_db, bot.config, bot.send_channel_msg, bot.playlist)
+                bot.db.set('playlist', 'playback_mode', "autoplay")
                 log.info("web: playback mode changed to autoplay.")
             if action == "rescan":
-                _bot.cache.build_dir_cache()
-                _bot.music_db.manage_special_tags()
+                bot.cache.build_dir_cache()
+                bot.music_db.manage_special_tags()
                 log.info("web: Local file cache refreshed.")
             elif action == "stop":
-                if _bot.config.getboolean("bot", "clear_when_stop_in_oneshot") \
-                        and _bot.playlist.mode == 'one-shot':
-                    _bot.clear()
+                if bot.config.getboolean("bot", "clear_when_stop_in_oneshot") \
+                        and bot.playlist.mode == 'one-shot':
+                    bot.clear()
                 else:
-                    _bot.stop()
+                    bot.stop()
             elif action == "next":
-                if not _bot.is_pause:
-                    _bot.interrupt()
+                if not bot.is_pause:
+                    bot.interrupt()
                 else:
-                    _bot.playlist.next()
-                    _bot.wait_for_ready = True
+                    bot.playlist.next()
+                    bot.wait_for_ready = True
             elif action == "pause":
-                _bot.pause()
+                bot.pause()
             elif action == "resume":
-                _bot.resume()
+                bot.resume()
             elif action == "clear":
-                _bot.clear()
+                bot.clear()
             elif action == "volume_up":
-                if _bot.volume_helper.plain_volume_set + 0.03 < 1.0:
-                    _bot.volume_helper.set_volume(_bot.volume_helper.plain_volume_set + 0.03)
+                if bot.volume_helper.plain_volume_set + 0.03 < 1.0:
+                    bot.volume_helper.set_volume(bot.volume_helper.plain_volume_set + 0.03)
                 else:
-                    _bot.volume_helper.set_volume(1.0)
-                _bot.db.set('bot', 'volume', str(_bot.volume_helper.plain_volume_set))
-                log.info("web: volume up to %d" % (_bot.volume_helper.plain_volume_set * 100))
+                    bot.volume_helper.set_volume(1.0)
+                bot.db.set('bot', 'volume', str(bot.volume_helper.plain_volume_set))
+                log.info("web: volume up to %d" % (bot.volume_helper.plain_volume_set * 100))
             elif action == "volume_down":
-                if _bot.volume_helper.plain_volume_set - 0.03 > 0:
-                    _bot.volume_helper.set_volume(_bot.unconverted_volume - 0.03)
+                if bot.volume_helper.plain_volume_set - 0.03 > 0:
+                    bot.volume_helper.set_volume(bot.volume_helper.plain_volume_set - 0.03)
                 else:
-                    _bot.volume_helper.set_volume(1.0)
-                _bot.db.set('bot', 'volume', str(_bot.volume_helper.plain_volume_set))
-                log.info("web: volume down to %d" % (_bot.volume_helper.plain_volume_set * 100))
+                    bot.volume_helper.set_volume(1.0)
+                bot.db.set('bot', 'volume', str(bot.volume_helper.plain_volume_set))
+                log.info("web: volume down to %d" % (bot.volume_helper.plain_volume_set * 100))
             elif action == "volume_set_value":
                 if 'new_volume' in payload:
                     if float(payload['new_volume']) > 1:
-                        _bot.volume_helper.set_volume(1.0)
+                        bot.volume_helper.set_volume(1.0)
                     elif float(payload['new_volume']) < 0:
-                        _bot.volume_helper.set_volume(0)
+                        bot.volume_helper.set_volume(0)
                     else:
                         # value for new volume is between 0 and 1, round to two decimal digits
-                        _bot.volume_helper.set_volume(round(float(payload['new_volume']), 2))
+                        bot.volume_helper.set_volume(round(float(payload['new_volume']), 2))
 
-                    _bot.db.set('bot', 'volume', str(_bot.volume_helper.plain_volume_set))
-                    log.info("web: volume set to %d" % (_bot.volume_helper.plain_volume_set * 100))
+                    bot.db.set('bot', 'volume', str(bot.volume_helper.plain_volume_set))
+                    log.info("web: volume set to %d" % (bot.volume_helper.plain_volume_set * 100))
 
     return status()
 
@@ -658,18 +660,19 @@ def build_library_query_condition(form: dict[str, Any]) -> Condition:
 @bp.route("/library/info", methods=['GET'])
 @requires_auth
 def library_info() -> Response:
+    bot = get_bot()
     global log
 
-    while _bot.cache.dir_lock.locked():
+    while bot.cache.dir_lock.locked():
         time.sleep(0.1)
 
-    tags = _bot.music_db.query_all_tags()
-    max_upload_file_size = util.parse_file_size(_bot.config.get("webinterface", "max_upload_file_size"))
+    tags = bot.music_db.query_all_tags()
+    max_upload_file_size = util.parse_file_size(bot.config.get("webinterface", "max_upload_file_size"))
 
     return jsonify(dict(
         dirs=get_all_dirs(),
-        upload_enabled=_bot.config.getboolean("webinterface", "upload_enabled") or _bot.is_admin(user),
-        delete_allowed=_bot.config.getboolean("bot", "delete_allowed") or _bot.is_admin(user),
+        upload_enabled=bot.config.getboolean("webinterface", "upload_enabled") or bot.is_admin(user),
+        delete_allowed=bot.config.getboolean("bot", "delete_allowed") or bot.is_admin(user),
         tags=tags,
         max_upload_file_size=max_upload_file_size
     ))
@@ -677,11 +680,12 @@ def library_info() -> Response:
 
 @bp.route("/library", methods=['POST'])
 @requires_auth
-def library() -> Response:
+def library() -> WerkzeugResponse:
+    bot = get_bot()
     global log
     ITEM_PER_PAGE = 10
 
-    payload = request.form if request.form else request.json
+    payload = cast(dict[str, Any], request.form if request.form else request.json)
     if payload:
         log.debug("web: Post request from %s (user: %s): %s" % (request.remote_addr, user, str(payload)))
 
@@ -690,7 +694,7 @@ def library() -> Response:
 
             total_count = 0
             try:
-                total_count = _bot.music_db.query_music_count(condition)
+                total_count = bot.music_db.query_music_count(condition)
             except sqlite3.OperationalError:
                 pass
 
@@ -702,27 +706,29 @@ def library() -> Response:
                 })
 
             if payload['action'] == 'add':
-                items = _bot.cache.dicts_to_items(_bot.music_db.query_music(condition))
+                items = bot.cache.dicts_to_items(bot.music_db.query_music(condition))
                 music_wrappers = []
                 for item in items:
-                    music_wrapper = _bot.cache.get_cached_wrapper(item, user)
+                    music_wrapper = bot.cache.get_cached_wrapper(item, user)
+                    if music_wrapper is None:
+                        continue
                     music_wrappers.append(music_wrapper)
 
                     log.info("cmd: add to playlist: " + music_wrapper.format_debug_string())
 
-                _bot.playlist.extend(music_wrappers)
+                bot.playlist.extend(music_wrappers)
 
                 return redirect("./", code=302)
             elif payload['action'] == 'delete':
-                if _bot.config.getboolean("bot", "delete_allowed"):
-                    items = _bot.cache.dicts_to_items(_bot.music_db.query_music(condition))
+                if bot.config.getboolean("bot", "delete_allowed"):
+                    items = bot.cache.dicts_to_items(bot.music_db.query_music(condition))
                     # Validate the entire batch before changing files or library state.
                     for item in items:
                         validate_item_storage(item)
                     for item in items:
                         delete_local_item(item)
-                        _bot.playlist.remove_by_id(item.id)
-                        _bot.cache.free_and_delete(item.id)
+                        bot.playlist.remove_by_id(item.id)
+                        bot.cache.free_and_delete(item.id)
 
                     time.sleep(0.1)
                     return redirect("./", code=302)
@@ -738,7 +744,7 @@ def library() -> Response:
                     current_page = 1
 
                 condition.limit(ITEM_PER_PAGE)
-                items = _bot.cache.dicts_to_items(_bot.music_db.query_music(condition))
+                items = bot.cache.dicts_to_items(bot.music_db.query_music(condition))
 
                 results = []
                 for item in items:
@@ -765,16 +771,22 @@ def library() -> Response:
                 })
         elif payload['action'] == 'edit_tags':
             tags = list(dict.fromkeys(payload['tags'].split(",")))  # remove duplicated items
-            if payload['id'] in _bot.cache:
-                music_wrapper = _bot.cache.get_cached_wrapper_by_id(payload['id'], user)
+            if payload['id'] in bot.cache:
+                music_wrapper = bot.cache.get_cached_wrapper_by_id(payload['id'], user)
+                if music_wrapper is None:
+                    abort(404)
                 music_wrapper.clear_tags()
                 music_wrapper.add_tags(tags)
-                _bot.playlist.version += 1
+                bot.playlist.version += 1
             else:
-                item = _bot.music_db.query_music_by_id(payload['id'])
+                item = bot.music_db.query_music_by_id(payload['id'])
+                if item is None:
+                    abort(404)
                 item['tags'] = tags
-                _bot.music_db.insert_music(item)
+                bot.music_db.insert_music(item)
             return redirect("./", code=302)
+        else:
+            abort(400)
 
     else:
         abort(400)
@@ -783,9 +795,10 @@ def library() -> Response:
 @bp.route('/upload', methods=["POST"])
 @requires_auth
 def upload() -> tuple[str, int]:
+    bot = get_bot()
     global log
 
-    if not _bot.config.getboolean("webinterface", "upload_enabled"):
+    if not bot.config.getboolean("webinterface", "upload_enabled"):
         abort(403)
 
     file = request.files['file']
@@ -801,11 +814,11 @@ def upload() -> tuple[str, int]:
         return 'Unsupported media type!', 415
 
     label = request.form.get('targetdir', '').strip() or 'Uploads'
-    store = LocalFiles(_bot.music_folder)
+    store = LocalFiles(bot.music_folder)
     try:
         # Serialize with rescans and other uploads: partially written files must
         # not be indexed, and folder-label registrations must not overwrite peers.
-        with _bot.cache.dir_lock:
+        with bot.cache.dir_lock:
             choices = local_folders()
             directory = choices.get(label)
             if directory is None:
@@ -824,13 +837,13 @@ def upload() -> tuple[str, int]:
                     output.close()
                     store.delete(relative)
                     raise
-            registry = json.loads(_bot.db.get('library', 'folders', fallback='{}'))
+            registry = json.loads(bot.db.get('library', 'folders', fallback='{}'))
             registry[label] = directory
-            _bot.db.set('library', 'folders', json.dumps(registry))
-            item = FileItem(relative, _bot.music_folder)
+            bot.db.set('library', 'folders', json.dumps(registry))
+            item = FileItem(relative, bot.music_folder)
             item.title = request.form.get('name', '').strip()[:256] or Path(original_name).stem
             item.keywords = item.title + ' ' + item.artist
-            _bot.music_db.insert_music(item.to_dict())
+            bot.music_db.insert_music(item.to_dict())
     except FileExistsError:
         return 'File existed!', 409
     except UnsafePath:
@@ -845,11 +858,12 @@ def upload() -> tuple[str, int]:
 @bp.route('/download', methods=["GET"])
 @requires_auth
 def download() -> Response:
+    bot = get_bot()
     global log
 
     try:
         if request.args.get('id'):
-            rows = _bot.music_db.query_music(Condition().and_equal('id', request.args['id']))
+            rows = bot.music_db.query_music(Condition().and_equal('id', request.args['id']))
             if not rows:
                 abort(404)
             item = rows[0]
@@ -862,7 +876,7 @@ def download() -> Response:
                 source.close()
                 raise
         else:
-            rows = _bot.music_db.query_music(build_library_query_condition(request.args))
+            rows = bot.music_db.query_music(build_library_query_condition(request.args))
             source = tempfile.TemporaryFile()
             try:
                 with zipfile.ZipFile(source, 'w', zipfile.ZIP_DEFLATED) as archive:
@@ -882,6 +896,8 @@ def download() -> Response:
     except (OSError, UnsafePath):
         abort(403)
 
+
+web.register_blueprint(bp)
 
 if __name__ == '__main__':
     web.run(port=8181, host="127.0.0.1")
