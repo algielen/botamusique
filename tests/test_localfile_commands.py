@@ -232,9 +232,9 @@ def test_list_combines_dirs_and_files_with_continuous_numbering(combined_listing
     (root / 'Zulu').mkdir()
     (root / 'Alpha').mkdir()
     output = run()
-    assert constants.tr_cli('list_header') in output
     assert constants.tr_cli('list_folder_header') in output
-    assert constants.tr_cli('multiple_file_found') in output
+    assert constants.tr_cli('list_file_header') in output
+    assert 'Available folders and files' not in output
     # Folders numbered 1-3 (root first), files continue at 4-5.
     assert '<b>1</b> - <b>(root) (.)</b>' in output
     assert '<b>2</b> - <b>Alpha</b>' in output

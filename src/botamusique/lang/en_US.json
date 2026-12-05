@@ -38,7 +38,7 @@
         "multiple_matches": "File not found! Possible candidates:",
         "new_version_found": "<h2>Update Available!</h2> Version {new_version} of botamusique is available! <hr />\n<h3>Changelog</h3> {changelog} <hr /> Send <i>!update</i> to update!",
         "next_to_play": "Next song.",
-        "list_header": "Available folders and files:",
+        "list_file_header": "Available files:",
         "list_folder_header": "Available folders:",
         "list_folder_root": "(root)",
         "list_dir_instruction": "Use <i>!file &lt;folder&gt;</i> or <i>!sl {index}</i> to play a folder. Use <i>!file .</i> for the root.",

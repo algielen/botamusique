@@ -1273,7 +1273,7 @@ def cmd_list(
     song_shortlist = [{"type": "folder", "path": path} for path, _ in dir_matches]
     song_shortlist += file_matches
 
-    msgs = [tr("list_header")]
+    msgs = []
     if dir_matches:
         msgs.append(tr("list_folder_header") + "<ul>")
         for index, (path, name) in enumerate(dir_matches[:ITEMS_PER_PAGE], start=1):
@@ -1283,7 +1283,7 @@ def cmd_list(
         if len(dir_matches) > ITEMS_PER_PAGE:
             msgs.append(tr("records_omitted"))
     if file_matches:
-        msgs.append(tr("multiple_file_found") + "<ul>")
+        msgs.append(tr("list_file_header") + "<ul>")
         for offset, file in enumerate(file_matches[:ITEMS_PER_PAGE]):
             index = len(dir_matches) + offset + 1
             msgs.append(
