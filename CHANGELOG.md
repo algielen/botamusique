@@ -1,0 +1,189 @@
+# Changelog
+
+All notable changes to this fork of [azlux/botamusique](https://github.com/azlux/botamusique) are documented here.
+The fork point is upstream commit `2760a14` (2024-05-14); the first fork release is 8.0.0.
+Versions correspond to the git tags; the current version is aligned with `version` in `pyproject.toml`.
+
+## [v8.9.12] - 2026-11-24
+
+- Dependency updates (certifi 2026.11.20, yt-dlp 2026.11.23, pycryptodome 4.6.0, charset-normalizer, packaging, ty).
+
+## [v8.9.11] - 2026-11-07
+
+- Dependency updates (pycryptodome, pip).
+
+## [v8.9.10] - 2026-11-07
+
+- New `!listfolder` chat command for safe folder discovery in the music library (#102).
+- Dependency updates.
+
+## [v8.9.9] - 2026-11-01
+
+- **Security / behavior change:** local media access is restricted to the configured storage roots; path traversal, absolute-path library entries, symlinks, Windows junctions/reparse points and hard links are rejected (#99).
+- Secured file handles for library scanning, playback, downloads, ZIP export and deletion; uploads are created exclusively and partial writes are cleaned up.
+- Uploads are stored under generated filenames, with separate user-facing display titles and app-managed folder labels.
+- `!play`/`!list` commands now search library titles instead of filenames or paths; duplicate titles produce a shortlist. Empty folders are retained after deleting music.
+- DOM text-rendering fixes, restricted workflow permissions, explicit TLS 1.2 minimum; dependency refresh.
+- Upgrade note: regular files inside the music folder keep their filenames and IDs; linked/absolute-path entries are rejected and the library should be rescanned after upgrading.
+
+## [v8.9.8] - 2026-10-29
+
+- Fix straightforward code-scanning findings; follow-ups documented.
+- Add `SECURITY.md` with the security policy.
+
+## [v8.9.7] - 2026-10-29
+
+- Update yt-dlp (2026.10.26) to address a brotli vulnerability.
+- Dependency updates (certifi, pycryptodome, CI actions).
+
+## [v8.9.6] - 2026-10-22
+
+- **Security update:** refresh certificate trust after the eMudhra intermediate-key compromise; requires certifi >= 2026.10.19 and a refreshed container OS CA bundle (#92).
+- Update yt-dlp to 2026.10.21, Deno to 2.9.8, uv to 0.13.4, bundled pip to 26.2.2.
+- Recreate running containers with the rebuilt image to pick up the corrected CA bundle.
+
+## [v8.9.5] - 2026-10-21
+
+- **Security update:** certifi 2026.7.22 to 2026.10.19 addressing GHSA-6q48-6c7w-9gw2 (compromised emSign root CA); update certifi and recreate containers (#91).
+- Pillow 12.3.0 to 13.0.0, PyCryptodome 3.24.1 to 4.0.1.
+
+## [v8.9.4] - 2026-10-14
+
+- Upgrade to Python 3.15 (#88).
+- Dependency updates (protobuf, urllib3).
+
+## [v8.9.3] - 2026-08-27
+
+- Add included/excluded checkbox icons to the library source filter buttons in the web interface (#81).
+- Dependency updates.
+
+## [v8.9.1] - 2026-08-02
+
+- Dependency updates.
+
+## [v8.9.0] - 2026-07-08
+
+- **Security:** web interface authentication tokens upgraded to SHA-256 hashes (#72).
+- Dependency updates (yt-dlp, mutagen, opuslib-next, pillow, CI actions).
+
+## [v8.8.4] - 2026-06-12
+
+- Fix CSS overrides in the web interface (#69).
+
+## [v8.8.3] - 2026-06-11
+
+- Publish Docker images to GHCR in addition to Docker Hub; fix manifest annotations.
+- Dependency updates (yt-dlp, CI actions).
+
+## [v8.8.2] - 2026-06-05
+
+- Dark-mode body background in the web interface (#60).
+- Docker multi-platform (amd64/arm64) support (#62).
+- Dependency updates.
+
+## [v8.8.1] - 2026-05-28
+
+- Fix duplicated library pagination in the web interface.
+- Dependency updates.
+
+## [v8.8.0] - 2026-05-21
+
+- Update protobuf / Mumble protocol definitions (#59).
+- Simplify web interface dependencies (#57).
+
+## [v8.7.5] - 2026-05-19
+
+- Show the bot version in the web interface (#56).
+- Type hints across pymumble and the bot; clean imports and other Python 3.14 improvements (#54, #55).
+- CI actions updated for Node.js 24 compatibility; dependency updates.
+
+## [v8.7.4] - 2026-05-14
+
+- Dependency upgrades.
+
+## [v8.7.3] - 2026-03-28
+
+- Dependency bumps (tag on the same commit as v8.7.2).
+
+## [v8.7.2] - 2026-03-28
+
+- Fix import map relative paths in the web interface; restore image files lost in the src/ move.
+
+## [v8.7.1] - 2026-03-27
+
+- Fix the Docker container trying to build at runtime and failing.
+
+## [v8.7.0] - 2026-03-27
+
+- **Behavior change:** the bot now checks its permissions in the current channel before playing (#39).
+- CI generates release packages (wheel/sdist) attached to GitHub releases (#40).
+
+## [v8.6.1] - 2026-03-26
+
+- Type hints across the codebase (#35); unit test suite added (#38).
+
+## [v8.6.0] - 2026-03-21
+
+- Remove the NPM build step: web assets are pre-built and templates are translated in Python, no Node.js required (#34).
+
+## [v8.5.1] - 2026-03-21
+
+- Fix relative project paths after the v8.5.0 layout reorg (#30); explicit JSON encoding in the translation template (#33).
+- Dependency updates.
+
+## [v8.5.0] - 2026-03-02
+
+- Internal refactor: remove global state from `variables.py` via dependency injection; move all Python code under `src/`; typed media item constructors (#26).
+
+## [v8.4.3] - 2026-03-02
+
+- Docker PR check workflow (#25); dependency updates.
+
+## [v8.4.2] - 2026-02-11
+
+- Dependency upgrades.
+
+## [v8.4.1] - 2026-02-07
+
+- Fix web interface build copy paths and update Deno; enable podman builds (#19).
+- Dependency updates.
+
+## [v8.4.0] - 2026-01-30
+
+- **Behavior change:** the web interface is reintroduced with an updated build process (Bootstrap 4 to 5, jQuery 3 to 4, Popper 1 to 2, Node 24) (#14).
+- Dependency updates.
+
+## [v8.3.4] - 2025-12-04
+
+- Dependency updates (protobuf bump with regenerated `mumble_pb2.py`); Dependabot configuration.
+
+## [v8.3.3] - 2025-11-26
+
+- New `main.py` entry point with environment-variable based argument parsing; no separate entrypoint script (#7).
+
+## [v8.3.2] - 2025-11-16
+
+- Run the Docker container as a non-root user (#6).
+
+## [v8.3.1] - 2025-11-16
+
+- Fix the entrypoint command for uv (#5).
+
+## [v8.3.0] - 2025-11-16
+
+- Switch dependency management to uv (#4); Docker base back to Debian (Alpine was complicated with Deno).
+
+## [v8.2.0] - 2025-11-12
+
+- Add Deno to the image to satisfy new yt-dlp requirements (#3); scheduled builds also publish `latest`.
+
+## [v8.1.0] - 2025-10-28
+
+- Upgrade to Python 3.14 (#2); add a CI release trigger.
+
+## [8.0.0] - 2025-10-27
+
+- First release since the fork.
+- **Behavior change:** the web interface and the self-update command/script are removed.
+- pymumble is integrated into the repository instead of being an external module (opuslib replaced by opuslib-next).
+- Docker image moved to Alpine; Docker image CI build added; default SSL certificates included.
