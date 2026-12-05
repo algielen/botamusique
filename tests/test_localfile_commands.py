@@ -374,3 +374,12 @@ def test_list_dir_regex_timeout(folder_listing, monkeypatch):
     (Path(bot.music_folder) / ('a' * 30 + '!')).mkdir()
     output = run('(a|aa)+$')
     assert 'timed out' in output
+
+
+def test_skip_registers_next_alias():
+    config = ConfigParser()
+    config.read(Path(command.__file__).with_name('configuration.default.ini'))
+    bot = MagicMock()
+    bot.config = config
+    command.register_all_commands(bot)
+    bot.register_command.assert_any_call('skip, next', command.cmd_skip)
