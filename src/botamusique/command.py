@@ -3,9 +3,11 @@
 import datetime
 import json
 import logging
+import os
 import re
 import secrets
 from html import escape
+from pathlib import Path
 from typing import Any
 
 from pyradios import RadioBrowser
@@ -52,8 +54,10 @@ def register_all_commands(bot: MumbleBot) -> None:
         commands("joinme", bot.config), cmd_joinme, access_outside_channel=True
     )
     bot.register_command(commands("last", bot.config), cmd_last)
+    bot.register_command(commands("list", bot.config), cmd_list)
+    bot.register_command(commands("list_dir", bot.config), cmd_list_dir)
     bot.register_command(commands("list_file", bot.config), cmd_list_file)
-    bot.register_command(commands("list_folder", bot.config), cmd_list_folder)
+    bot.register_command(commands("list_folder", bot.config), cmd_list_dir)
     bot.register_command(commands("mode", bot.config), cmd_mode)
     bot.register_command(commands("pause", bot.config), cmd_pause)
     bot.register_command(commands("play", bot.config), cmd_play)
@@ -1102,35 +1106,130 @@ def cmd_remove(
         bot.send_msg(tr("bad_parameter", command=command), text)
 
 
-def cmd_list_folder(
-    bot: MumbleBot, user: str, text: Any, command: str, parameter: str
-) -> None:
-    try:
-        pattern = re.compile(parameter) if parameter else None
-    except re.error as error:
-        bot.send_msg(tr("wrong_pattern", error=escape(str(error))), text)
-        return
+def _collapse_single_subdir(local: LocalFiles, name: str) -> str:
+    """Collapse chains where a directory's only content is a single subdirectory."""
+    if name == ".":
+        return name
+    current = name
+    while True:
+        try:
+            entries = list(os.scandir(local.path(current)))
+        except OSError:
+            return current
+        if len(entries) != 1:
+            return current
+        child = entries[0]
+        if not child.is_dir(follow_symlinks=False):
+            return current
+        try:
+            if not local._safe_dir(Path(local.path(current)) / child.name):
+                return current
+        except OSError, ValueError:
+            return current
+        current = f"{current}/{child.name}"
 
-    paths = set(LocalFiles(bot.music_folder).folders().values())
+
+def _list_dir_entries(bot: MumbleBot) -> list[tuple[str, str]]:
+    """Return sorted (path, label) pairs for folders, single-subdir chains collapsed."""
+    local = LocalFiles(bot.music_folder)
+    paths = {_collapse_single_subdir(local, path) for path in local.folders().values()}
     registry = json.loads(bot.db.get("library", "folders", fallback="{}"))
     aliases = {path: label for label, path in registry.items()}
     folders = [
         (path, "." if path == "." else aliases.get(path, path)) for path in paths
     ]
     folders.sort(key=lambda entry: (entry[0] != ".", entry[1]))
-    matches = [name for _, name in folders if pattern is None or pattern.search(name)]
+    return folders
+
+
+def cmd_list_dir(
+    bot: MumbleBot, user: str, text: Any, command: str, parameter: str
+) -> None:
+    global song_shortlist
+
+    try:
+        pattern = re.compile(parameter) if parameter else None
+    except re.error as error:
+        bot.send_msg(tr("wrong_pattern", error=escape(str(error))), text)
+        return
+
+    folders = _list_dir_entries(bot)
+    matches = [
+        entry for entry in folders if pattern is None or pattern.search(entry[1])
+    ]
+
+    song_shortlist = [{"type": "folder", "path": path} for path, _ in matches]
+
     if not matches:
         bot.send_msg(tr("no_folder"), text)
         return
 
     msgs = [tr("list_folder_header") + "<ul>"]
-    for index, name in enumerate(matches[:ITEMS_PER_PAGE], start=1):
-        label = tr("list_folder_root") + " (.)" if name == "." else name
+    for index, (path, name) in enumerate(matches, start=1):
+        if index > ITEMS_PER_PAGE:
+            break
+        label = tr("list_folder_root") + " (.)" if path == "." else name
         msgs.append(f"<li><b>{index}</b> - <b>{escape(label)}</b></li>")
     msgs.append("</ul>")
     if len(matches) > ITEMS_PER_PAGE:
         msgs.append(tr("records_omitted"))
-    msgs.append(tr("list_folder_instruction"))
+    msgs.append(tr("list_dir_instruction"))
+    send_multi_lines(bot, msgs, text, "")
+
+
+def cmd_list(
+    bot: MumbleBot, user: str, text: Any, command: str, parameter: str
+) -> None:
+    global song_shortlist
+
+    try:
+        pattern = re.compile(parameter) if parameter else None
+    except re.error as error:
+        bot.send_msg(tr("wrong_pattern", error=escape(str(error))), text)
+        return
+
+    dir_matches = [
+        entry
+        for entry in _list_dir_entries(bot)
+        if pattern is None or pattern.search(entry[1])
+    ]
+
+    files = bot.music_db.query_music(
+        Condition().and_equal("type", "file").order_by("path")
+    )
+    file_matches = [
+        file for file in files if pattern is None or pattern.search(file["title"])
+    ]
+
+    if not dir_matches and not file_matches:
+        bot.send_msg(tr("no_match"), text)
+        return
+
+    song_shortlist = [{"type": "folder", "path": path} for path, _ in dir_matches]
+    song_shortlist += file_matches
+
+    msgs = [tr("list_header")]
+    if dir_matches:
+        msgs.append(tr("list_folder_header") + "<ul>")
+        for index, (path, name) in enumerate(dir_matches[:ITEMS_PER_PAGE], start=1):
+            label = tr("list_folder_root") + " (.)" if path == "." else name
+            msgs.append(f"<li><b>{index}</b> - <b>{escape(label)}</b></li>")
+        msgs.append("</ul>")
+        if len(dir_matches) > ITEMS_PER_PAGE:
+            msgs.append(tr("records_omitted"))
+    if file_matches:
+        msgs.append(tr("multiple_file_found") + "<ul>")
+        for offset, file in enumerate(file_matches[:ITEMS_PER_PAGE]):
+            index = len(dir_matches) + offset + 1
+            msgs.append(
+                "<li><b>{:d}</b> - <b>{:s}</b> ({:s})</li>".format(
+                    index, file["title"], file["path"]
+                )
+            )
+        msgs.append("</ul>")
+        if len(file_matches) > ITEMS_PER_PAGE:
+            msgs.append(tr("records_omitted"))
+    msgs.append(tr("shortlist_instruction"))
     send_multi_lines(bot, msgs, text, "")
 
 
@@ -1511,25 +1610,50 @@ def cmd_search_library(
         bot.send_msg(tr("no_file"), text)
 
 
+def _add_shortlist_entry(
+    bot: MumbleBot, user: str, entry: dict, msgs: list[str] | None = None
+) -> None:
+    """Add one shortlist entry; folder entries expand to all files beneath them."""
+    if entry.get("type") == "folder":
+        folder = entry["path"]
+        prefix = "" if folder == "." else folder + "/"
+        music_wrappers = bot.cache.get_cached_wrappers_from_dicts(
+            bot.music_db.query_music(
+                Condition().and_equal("type", "file").and_like("path", prefix + "%")
+            ),
+            user,
+        )
+        for music_wrapper in music_wrappers:
+            log.info("cmd: add to playlist: " + music_wrapper.format_debug_string())
+        if music_wrappers:
+            bot.playlist.extend(music_wrappers)
+        if msgs is not None:
+            msgs.append(
+                "<li>[folder] <b>{}</b> ({:d})</li>".format(
+                    escape(folder), len(music_wrappers)
+                )
+            )
+        return
+    entry["user"] = user
+    music_wrapper = bot.cache.get_cached_wrapper_from_scrap(**entry)
+    bot.playlist.append(music_wrapper)
+    log.info("cmd: add to playlist: " + music_wrapper.format_debug_string())
+    if msgs is not None:
+        msgs.append(
+            "<li>[{}] <b>{}</b></li>".format(
+                music_wrapper.item().type, music_wrapper.item().title
+            )
+        )
+
+
 def cmd_shortlist(
     bot: MumbleBot, user: str, text: Any, command: str, parameter: str
 ) -> None:
     global song_shortlist, log
     if parameter.strip() == "*":
         msgs = [tr("multiple_file_added") + "<ul>"]
-        music_wrappers = []
-        for kwargs in song_shortlist:
-            kwargs["user"] = user
-            music_wrapper = bot.cache.get_cached_wrapper_from_scrap(**kwargs)
-            music_wrappers.append(music_wrapper)
-            log.info("cmd: add to playlist: " + music_wrapper.format_debug_string())
-            msgs.append(
-                "<li>[{}] <b>{}</b></li>".format(
-                    music_wrapper.item().type, music_wrapper.item().title
-                )
-            )
-
-        bot.playlist.extend(music_wrappers)
+        for entry in song_shortlist:
+            _add_shortlist_entry(bot, user, entry, msgs)
 
         msgs.append("</ul>")
         send_multi_lines_in_channel(bot, msgs, "")
@@ -1543,25 +1667,12 @@ def cmd_shortlist(
 
     if len(indexes) > 1:
         msgs = [tr("multiple_file_added") + "<ul>"]
-        music_wrappers = []
         for index in indexes:
             if 1 <= index <= len(song_shortlist):
-                kwargs = song_shortlist[index - 1]
-                kwargs["user"] = user
-                music_wrapper = bot.cache.get_cached_wrapper_from_scrap(**kwargs)
-                music_wrappers.append(music_wrapper)
-                log.info("cmd: add to playlist: " + music_wrapper.format_debug_string())
-                msgs.append(
-                    "<li>[{}] <b>{}</b></li>".format(
-                        music_wrapper.item().type, music_wrapper.item().title
-                    )
-                )
+                _add_shortlist_entry(bot, user, song_shortlist[index - 1], msgs)
             else:
-                bot.playlist.extend(music_wrappers)
                 bot.send_msg(tr("bad_parameter", command=command), text)
                 return
-
-        bot.playlist.extend(music_wrappers)
 
         msgs.append("</ul>")
         send_multi_lines_in_channel(bot, msgs, "")
@@ -1569,9 +1680,15 @@ def cmd_shortlist(
     elif len(indexes) == 1:
         index = indexes[0]
         if 1 <= index <= len(song_shortlist):
-            kwargs = song_shortlist[index - 1]
-            kwargs["user"] = user
-            music_wrapper = bot.cache.get_cached_wrapper_from_scrap(**kwargs)
+            entry = song_shortlist[index - 1]
+            if entry.get("type") == "folder":
+                msgs = [tr("multiple_file_added") + "<ul>"]
+                _add_shortlist_entry(bot, user, entry, msgs)
+                msgs.append("</ul>")
+                send_multi_lines_in_channel(bot, msgs, "")
+                return
+            entry["user"] = user
+            music_wrapper = bot.cache.get_cached_wrapper_from_scrap(**entry)
             bot.playlist.append(music_wrapper)
             log.info("cmd: add to playlist: " + music_wrapper.format_debug_string())
             send_item_added_message(bot, music_wrapper, len(bot.playlist) - 1, text)

@@ -54,26 +54,55 @@ def folder_listing(tmp_path, monkeypatch):
     def run(pattern=''):
         send.reset_mock()
         bot.send_msg.reset_mock()
-        command.cmd_list_folder(bot, 'listener', None, 'listfolder', pattern)
+        command.cmd_list_dir(bot, 'listener', None, 'listdir', pattern)
         return ''.join(send.call_args.args[1]) if send.called else bot.send_msg.call_args.args[0]
 
     return bot, run
 
 
-def test_list_folder_sorted_recursive_and_shortlist_unchanged(folder_listing, monkeypatch):
+def test_list_dir_sorted_recursive_and_shortlist_populated(folder_listing):
     bot, run = folder_listing
     root = Path(bot.music_folder)
     (root / 'Zulu').mkdir()
     (root / 'Alpha' / 'Nested').mkdir(parents=True)
-    shortlist = [{'id': 'existing'}]
-    monkeypatch.setattr(command, 'song_shortlist', shortlist)
+    (root / 'Alpha' / 'song.mp3').touch()
     output = run()
     assert output.index('(root) (.)') < output.index('Alpha</b>') < output.index('Alpha/Nested') < output.index('Zulu')
-    assert '!file .' in output
-    assert command.song_shortlist is shortlist
+    assert '!sl' in output
+    assert command.song_shortlist == [
+        {'type': 'folder', 'path': '.'},
+        {'type': 'folder', 'path': 'Alpha'},
+        {'type': 'folder', 'path': 'Alpha/Nested'},
+        {'type': 'folder', 'path': 'Zulu'},
+    ]
     bot.playlist.append.assert_not_called()
     bot.playlist.extend.assert_not_called()
     bot.db.set.assert_not_called()
+
+
+def test_list_dir_collapses_single_subdir_chain(folder_listing):
+    bot, run = folder_listing
+    root = Path(bot.music_folder)
+    leaf = root / 'Marty Robbins' / 'Gunfighter Ballads And Trail Songs  Vols. 1 & 2'
+    leaf.mkdir(parents=True)
+    (leaf / 'song.mp3').touch()
+    output = run()
+    assert 'Marty Robbins/Gunfighter Ballads And Trail Songs  Vols. 1 &amp; 2' in output
+    assert '<b>Marty Robbins</b>' not in output
+    assert command.song_shortlist == [
+        {'type': 'folder', 'path': '.'},
+        {'type': 'folder', 'path': 'Marty Robbins/Gunfighter Ballads And Trail Songs  Vols. 1 & 2'},
+    ]
+
+
+def test_list_dir_keeps_folder_that_also_contains_files(folder_listing):
+    bot, run = folder_listing
+    root = Path(bot.music_folder)
+    (root / 'Other' / 'Sub').mkdir(parents=True)
+    (root / 'Other' / 'song.mp3').touch()
+    output = run()
+    assert '<b>Other</b>' in output
+    assert 'Other/Sub' in output
 
 
 def test_list_folder_labels_filter_and_escaping(folder_listing):
@@ -138,11 +167,105 @@ def test_list_folder_registration_and_translation_fallback(monkeypatch):
     bot = MagicMock()
     bot.config = config
     command.register_all_commands(bot)
-    bot.register_command.assert_any_call('listfolder', command.cmd_list_folder)
+    bot.register_command.assert_any_call('list, ls', command.cmd_list)
+    bot.register_command.assert_any_call('listdir, ld, lsd', command.cmd_list_dir)
+    bot.register_command.assert_any_call('listfile, lf, lsf', command.cmd_list_file)
+    bot.register_command.assert_any_call('listfolder', command.cmd_list_dir)
     config.set('commands', 'list_folder', 'folders')
     command.register_all_commands(bot)
-    bot.register_command.assert_any_call('folders', command.cmd_list_folder)
+    bot.register_command.assert_any_call('folders', command.cmd_list_dir)
     constants.load_lang('en_US')
     monkeypatch.setattr(constants, 'lang_dict', {'cli': {}})
     assert constants.tr_cli('list_folder_header') == 'Available folders:'
-    assert 'listfolder' in constants.tr_cli('help')
+    assert 'listdir' in constants.tr_cli('help')
+    assert '!lsf' in constants.tr_cli('help')
+
+
+@pytest.fixture
+def combined_listing(tmp_path, monkeypatch):
+    constants.load_lang('en_US')
+    bot = MagicMock()
+    bot.music_folder = str(tmp_path / 'music')
+    Path(bot.music_folder).mkdir()
+    bot.db.get.return_value = '{}'
+    bot.music_db.query_music.return_value = [
+        {'type': 'file', 'id': '0', 'title': 'Song A', 'path': 'Alpha/song a.mp3'},
+        {'type': 'file', 'id': '1', 'title': 'Song B', 'path': 'Zulu/song b.mp3'},
+    ]
+    send = MagicMock()
+    monkeypatch.setattr(command, 'send_multi_lines', send)
+
+    def run(pattern=''):
+        send.reset_mock()
+        bot.send_msg.reset_mock()
+        command.cmd_list(bot, 'listener', None, 'list', pattern)
+        return ''.join(send.call_args.args[1]) if send.called else bot.send_msg.call_args.args[0]
+
+    return bot, run
+
+
+def test_list_combines_dirs_and_files_with_continuous_numbering(combined_listing):
+    bot, run = combined_listing
+    root = Path(bot.music_folder)
+    (root / 'Zulu').mkdir()
+    (root / 'Alpha').mkdir()
+    output = run()
+    assert constants.tr_cli('list_header') in output
+    assert constants.tr_cli('list_folder_header') in output
+    assert constants.tr_cli('multiple_file_found') in output
+    # Folders numbered 1-3 (root first), files continue at 4-5.
+    assert '<b>1</b> - <b>(root) (.)</b>' in output
+    assert '<b>2</b> - <b>Alpha</b>' in output
+    assert '<b>3</b> - <b>Zulu</b>' in output
+    assert '<b>4</b> - <b>Song A</b> (Alpha/song a.mp3)' in output
+    assert '<b>5</b> - <b>Song B</b> (Zulu/song b.mp3)' in output
+    assert command.song_shortlist == [
+        {'type': 'folder', 'path': '.'},
+        {'type': 'folder', 'path': 'Alpha'},
+        {'type': 'folder', 'path': 'Zulu'},
+        {'type': 'file', 'id': '0', 'title': 'Song A', 'path': 'Alpha/song a.mp3'},
+        {'type': 'file', 'id': '1', 'title': 'Song B', 'path': 'Zulu/song b.mp3'},
+    ]
+
+
+def test_list_pattern_filters_both_sections_and_no_match(combined_listing):
+    bot, run = combined_listing
+    (Path(bot.music_folder) / 'Zulu').mkdir()
+    output = run('Zulu')
+    assert 'Zulu' in output
+    assert 'Song A' not in output
+    assert run('nothing-matches-this') == constants.tr_cli('no_match')
+
+
+def test_shortlist_plays_folder_contents(combined_listing, monkeypatch):
+    bot, run = combined_listing
+    root = Path(bot.music_folder)
+    (root / 'Marty Robbins' / 'Albums').mkdir(parents=True)
+    run()
+    wrapper = MagicMock()
+    bot.cache.get_cached_wrappers_from_dicts.return_value = [wrapper]
+    send_channel = MagicMock()
+    monkeypatch.setattr(command, 'send_multi_lines_in_channel', send_channel)
+    command.cmd_shortlist(bot, 'listener', None, 'sl', '2')
+    condition = bot.music_db.query_music.call_args.args[0]
+    assert 'path' in condition.sql()
+    assert 'Marty Robbins/Albums/%' in condition.filler
+    bot.playlist.extend.assert_called_once_with([wrapper])
+    assert '[folder]' in ''.join(send_channel.call_args.args[1])
+
+
+def test_shortlist_star_plays_folder_and_file_entries(combined_listing, monkeypatch):
+    bot, run = combined_listing
+    (Path(bot.music_folder) / 'Zulu').mkdir()
+    run()
+    wrapper = MagicMock()
+    bot.cache.get_cached_wrappers_from_dicts.return_value = [wrapper]
+    file_wrapper = MagicMock()
+    bot.cache.get_cached_wrapper_from_scrap.return_value = file_wrapper
+    send_channel = MagicMock()
+    monkeypatch.setattr(command, 'send_multi_lines_in_channel', send_channel)
+    monkeypatch.setattr(command, 'send_item_added_message', MagicMock())
+    command.cmd_shortlist(bot, 'listener', None, 'sl', '*')
+    # Folder entries (., Zulu) expand via path prefix; file entries go through scrap.
+    assert bot.playlist.extend.call_count == 2
+    assert bot.cache.get_cached_wrapper_from_scrap.call_count == 2
