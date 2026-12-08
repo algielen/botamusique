@@ -22,6 +22,7 @@
         "current_volume": "Aktuelle Lautstärke: {volume}.",
         "database_dropped": "Datenbank gelöscht. Alle Einträge wurde gelöscht.",
         "download_in_progress": "<b>{item}</b> wird heruntergeladen ...",
+        "drm_protected": "<b>{item}</b> ist DRM-geschützt und kann nicht heruntergeladen werden. Aus der Bibliothek entfernt.",
         "error_executing_command": "{command}: Befehl fehlgeschlagen: {error}.",
         "file": "Datei",
         "file_added": "{item} wurde hinzugefügt.",

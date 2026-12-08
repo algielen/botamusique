@@ -22,6 +22,7 @@
         "current_volume": "現在の音量は{volume}です。",
         "database_dropped": "データベースがクリアされました。",
         "download_in_progress": "今は<b>{item}</b>をダウンロード中…",
+        "drm_protected": "「{item}」はDRM保護されているためダウンロードできません。削除されました。",
         "error_executing_command": "{command}: コマンドが失敗しまいました，エラーは {error}。",
         "file": "ファイル",
         "file_added": "新しい曲が追加しました：{item}。",

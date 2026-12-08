@@ -22,6 +22,7 @@
         "current_volume": "当前音量为{volume}。",
         "database_dropped": "数据库已经清空。",
         "download_in_progress": "正在下载<b>{item}</b>……",
+        "drm_protected": "<b>{item}</b> 受 DRM 保护，无法下载。已移出播放列表。",
         "error_executing_command": "{command}: 命令失败，错误为 {error}。",
         "file": "文件",
         "file_added": "新曲目被添加：{item}。",

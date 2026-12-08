@@ -22,6 +22,7 @@
         "current_volume": "Volume atual: {volume}.",
         "database_dropped": "O banco de dados foi esvaziado.",
         "download_in_progress": "A descarga de <b>{item}</b> está em progresso...",
+        "drm_protected": "<b>{item}</b> é protegido por DRM e não pode ser baixado. Removido da biblioteca.",
         "error_executing_command": "{command}: O comando falhou com um erro: {error}.",
         "file": "Arquivo",
         "file_added": "{item} adicionado.",

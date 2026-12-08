@@ -22,6 +22,7 @@
         "current_volume": "Huidig volume: {volume}.",
         "database_dropped": "",
         "download_in_progress": "",
+        "drm_protected": "<b>{item}</b> is met DRM beveiligd en kan niet worden gedownload. Verwijderd uit de bibliotheek.",
         "error_executing_command": "",
         "file": "Bestand",
         "file_added": "Toegevoegd {item}.",

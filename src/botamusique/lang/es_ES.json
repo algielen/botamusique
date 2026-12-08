@@ -22,6 +22,7 @@
         "current_volume": "Volumen actual: {volume}.",
         "database_dropped": "Base de datos descartada. Todos los registros se han ido.",
         "download_in_progress": "Descarga de <b>{item}</b> en progreso...",
+        "drm_protected": "<b>{item}</b> está protegido con DRM y no se puede descargar. Eliminado de la biblioteca.",
         "error_executing_command": "{command}: Comando falló, con el siguiente error: {error}.",
         "file": "Fichero",
         "file_added": "Añadido {item}.",
