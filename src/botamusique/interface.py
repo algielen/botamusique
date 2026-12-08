@@ -20,13 +20,16 @@ from flask import (
     abort,
     jsonify,
     redirect,
+    render_template,
     request,
     send_file,
 )
+from markupsafe import Markup
 from werkzeug.utils import secure_filename
 from werkzeug.wrappers import Response as WerkzeugResponse
 
 from botamusique import util
+from botamusique.constants import tr_web
 from botamusique.web_auth import WebAuthenticator, current_user
 from botamusique.database import Condition
 from botamusique.localfiles import (
@@ -113,8 +116,13 @@ class WebInterface:
         self.bp = Blueprint("main", __name__)
         self.app: Flask = Flask(
             __name__,
-            template_folder=root_dir.joinpath("web"),
+            template_folder=root_dir.joinpath("web", "templates"),
             static_folder=root_dir.joinpath("static"),
+        )
+        # Translations may contain intentional markup (e.g. <br />); like the
+        # templates themselves, the shipped lang files are trusted input.
+        self.app.jinja_env.globals["tr"] = lambda key, *a, **kw: Markup(
+            tr_web(key, *a, **kw)
         )
         self._register_routes()
         self.app.register_blueprint(self.bp)
@@ -212,12 +220,7 @@ class WebInterface:
         abort(404)
 
     def index(self) -> str:
-        return open(
-            root_dir.joinpath(
-                f"web/index.{self.bot.config.get('bot', 'language')}.html"
-            ),
-            "r",
-        ).read()
+        return render_template("index.template.html")
 
     def playlist(self) -> Response:
         if len(self.bot.playlist) == 0:

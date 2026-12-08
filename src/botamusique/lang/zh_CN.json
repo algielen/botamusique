@@ -167,7 +167,7 @@
         "title": "标题",
         "token": "令牌",
         "token_required": "需要登录令牌",
-        "token_required_message": "你现在在访问{{ name }}的网络控制面板。\n根据设置，你需要一个令牌才能登录。<br />\n请发送 \"{{ command }}\" 以获取你的登录令牌。",
+        "token_required_message": "你现在在访问{name}的网络控制面板。\n根据设置，你需要一个令牌才能登录。<br />\n请发送 \"{command}\" 以获取你的登录令牌。",
         "type": "类型",
         "upload_file": "上传音乐文件",
         "upload_submit": "上传！",

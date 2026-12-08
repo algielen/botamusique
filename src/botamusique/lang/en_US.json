@@ -167,7 +167,7 @@
         "title": "Title",
         "token": "Token",
         "token_required": "Token Required",
-        "token_required_message": "You are accessing the web interface of {{ name }}.\nA token is needed to grant you access.<br />\nPlease send \"{{ command }}\" to the bot in mumble to acquire one.",
+        "token_required_message": "You are accessing the web interface of {name}.\nA token is needed to grant you access.<br />\nPlease send \"{command}\" to the bot in mumble to acquire one.",
         "type": "Type",
         "upload_file": "Upload File",
         "upload_submit": "Upload!",

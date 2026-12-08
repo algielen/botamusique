@@ -167,7 +167,7 @@
         "title": "Titel",
         "token": "Token",
         "token_required": "Token erforderlich",
-        "token_required_message": "Du greifst auf das Webinterface von {{ name }} zu.\nEin Token wird benötigt, um dir Zugriff zu gewähren.<br />\nBitte sende \"{{ command }}\" an den Bot in Mumble, um eines zu erhalten.",
+        "token_required_message": "Du greifst auf das Webinterface von {name} zu.\nEin Token wird benötigt, um dir Zugriff zu gewähren.<br />\nBitte sende \"{command}\" an den Bot in Mumble, um eines zu erhalten.",
         "type": "Typ",
         "upload_file": "Datei hochladen",
         "upload_submit": "Hochladen!",
