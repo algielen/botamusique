@@ -22,6 +22,7 @@
         "current_volume": "Current volume: {volume}.",
         "database_dropped": "Database dropped. All records have gone.",
         "download_in_progress": "Download of <b>{item}</b> in progress...",
+        "drm_protected": "<b>{item}</b> is DRM-protected and cannot be downloaded. Removed from the library.",
         "error_executing_command": "{command}: Command failed with error: {error}.",
         "file": "File",
         "file_added": "Added {item}. ",

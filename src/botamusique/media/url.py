@@ -137,6 +137,7 @@ class URLItem(BaseItem):
             youtube_dl.utils.std_headers['User-Agent'] = self.config.get('youtube_dl', 'user_agent')
 
         succeed = False
+        last_error: Exception | None = None
         with youtube_dl.YoutubeDL(ydl_opts) as ydl:
             attempts = self.config.getint('bot', 'download_attempts')
             for i in range(attempts):
@@ -147,15 +148,23 @@ class URLItem(BaseItem):
                     self.keywords = self.title
                     succeed = True
                     return True
-                except youtube_dl.utils.DownloadError:
-                    pass
+                except youtube_dl.utils.DownloadError as e:
+                    last_error = e
                 except KeyError:  # info has no 'duration'
                     break
 
         if not succeed:
             self.ready = 'failed'
             self.log.error("url: error while fetching info from the URL")
+            if last_error and self._is_drm_error(last_error):
+                raise ValidationFailedError(tr('drm_protected', item=self.format_title()))
             raise ValidationFailedError(tr('unable_download', item=self.format_title()))
+
+    @staticmethod
+    def _is_drm_error(error: Exception) -> bool:
+        # yt-dlp reports DRM-protected content (e.g. some SoundCloud tracks,
+        # YouTube rentals) with a "DRM protected" DownloadError
+        return 'drm' in str(error).lower()
 
     def _download(self) -> bool:
         util.clear_tmp_folder(self.temp_folder, self.config.getint('bot', 'tmp_folder_max_size'))
@@ -193,13 +202,15 @@ class URLItem(BaseItem):
         with youtube_dl.YoutubeDL(ydl_opts) as ydl:
             attempts = self.config.getint('bot', 'download_attempts')
             download_succeed = False
+            last_error: Exception | None = None
             for i in range(attempts):
                 self.log.info("bot: download attempts %d / %d" % (i + 1, attempts))
                 try:
                     ydl.extract_info(self.url)
                     download_succeed = True
                     break
-                except:
+                except Exception as e:
+                    last_error = e
                     error_traceback = traceback.format_exc().split("During")[0]
                     error = error_traceback.rstrip().split("\n")[-1]
                     self.log.error("bot: download failed with error:\n %s" % error)
@@ -218,6 +229,8 @@ class URLItem(BaseItem):
                     os.remove(f)
                 self.ready = "failed"
                 self.downloading = False
+                if last_error and self._is_drm_error(last_error):
+                    raise PreparationFailedError(tr('drm_protected', item=self.format_title()))
                 raise PreparationFailedError(tr('unable_download', item=self.format_title()))
 
     def _read_thumbnail_from_file(self, path_thumbnail: str) -> None:
