@@ -4,6 +4,11 @@ All notable changes to this fork of [azlux/botamusique](https://github.com/azlux
 The fork point is upstream commit `2760a14` (2024-05-14); the first fork release is 8.0.0.
 Versions correspond to the git tags; the current version is aligned with `version` in `pyproject.toml`.
 
+## [v8.11.0] - 2026-12-08
+
+- The web interface HTML templates are now rendered server-side per request (Flask `render_template` with the `lang/*.json` resource bundles) instead of being pre-translated into static `web/*.<lang>.html` files at build time; the translate step and the generated files are removed.
+- DRM-protected URL error message and complete i18n coverage (#113).
+
 ## [v8.10.0] - 2026-12-05
 
 - New `!list` (alias `!ls`) chat command showing available folders and files in two sections with continuous numbering, so `!sl` works on both.
