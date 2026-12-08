@@ -167,7 +167,7 @@
         "title": "タイトル",
         "token": "トークン",
         "token_required": "トークンが必要です",
-        "token_required_message": "このページは{{ name }}のウェブインタフェイスです。\n設定によって、ログオンするにはトークンが必要になります。<br />\n \"{{ command }}\" を送信してトークンを取得してください。",
+        "token_required_message": "このページは{name}のウェブインタフェイスです。\n設定によって、ログオンするにはトークンが必要になります。<br />\n \"{command}\" を送信してトークンを取得してください。",
         "type": "種類",
         "upload_file": "アップロード",
         "upload_submit": "アップロード",

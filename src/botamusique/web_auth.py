@@ -4,6 +4,7 @@ from functools import wraps
 from typing import Any, Callable
 
 from flask import Response, abort, g, render_template, request, session
+from markupsafe import escape
 
 from botamusique import util
 from botamusique.mumbleBot import MumbleBot
@@ -167,10 +168,12 @@ class WebAuthenticator:
                     log.info(f"web: bad token from ip {remote_addr}.")
 
             return render_template(
-                f"need_token.{bot.config.get('bot', 'language')}.html",
-                name=bot.config.get("bot", "username"),
-                command=f"{bot.config.get('commands', 'command_symbol')[0]}"
-                f"{bot.config.get('commands', 'requests_webinterface_access')}",
+                "need_token.template.html",
+                name=escape(bot.config.get("bot", "username")),
+                command=escape(
+                    f"{bot.config.get('commands', 'command_symbol')[0]}"
+                    f"{bot.config.get('commands', 'requests_webinterface_access')}"
+                ),
             )
 
         return None

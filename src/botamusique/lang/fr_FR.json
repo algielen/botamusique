@@ -167,7 +167,7 @@
         "title": "Titre",
         "token": "Token",
         "token_required": "Token requis",
-        "token_required_message": "Vous accédez à l'interface web de {{ name }}.\nUn jeton est nécessaire pour vous permettre d'y accéder.<br />\nVeuillez envoyer \"{{ command }}\" au bot sur mumble pour en acquérir un.",
+        "token_required_message": "Vous accédez à l'interface web de {name}.\nUn jeton est nécessaire pour vous permettre d'y accéder.<br />\nVeuillez envoyer \"{command}\" au bot sur mumble pour en acquérir un.",
         "type": "Type",
         "upload_file": "Télécharger un fichier",
         "upload_submit": "Téléchargez !",

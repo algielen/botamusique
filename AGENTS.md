@@ -42,26 +42,20 @@ uv run pytest tests/test_crypto.py
 
 ### Web Frontend (Python)
 
-Build assets and translate templates in one step. No Node.js required.
+Build assets in one step. No Node.js required.
 
 ```bash
 uv run --group build scripts/build.py
 ```
 
-This downloads the two pre-built Bootswatch themes directly to `src/botamusique/static/css/{main,dark}.css` and translates Jinja2 templates for all supported languages. The custom stylesheet, JS modules, and images live directly in `src/botamusique/static/` and are tracked in git — there is no compilation or copy step for them.
+This downloads the two pre-built Bootswatch themes directly to `src/botamusique/static/css/{main,dark}.css`. The HTML templates are rendered server-side at request time (Flask `render_template` with the `tr` Jinja global bound to `tr_web`), so they need no build step. The custom stylesheet, JS modules, and images live directly in `src/botamusique/static/` and are tracked in git — there is no compilation or copy step for them.
 
 The theme download is cached in `tmp/vendor/build_cache.json` (keyed by URL). `uv build --clear` only clears the `dist/` output directory, not this cache; pass `--no-cache` to force a fresh re-download: `uv run --group build scripts/build.py --no-cache`.
-
-To run the translation step on its own (e.g. after editing a `src/botamusique/lang/*.json` file):
-
-```bash
-uv run scripts/translate_templates.py --lang-dir src/botamusique/lang/ --template-dir src/botamusique/web/templates/ --output-dir src/botamusique/web/
-```
 
 **Frontend source layout:**
 - `src/botamusique/static/css/{main,dark}.css` — raw Bootswatch themes (flatly/darkly), downloaded by the build; swapped at runtime by the JS theme switcher (`#pagestyle` link)
 - `src/botamusique/static/css/custom.css` — custom CSS (uses native CSS nesting), loaded as a constant second `<link>` after the theme so it layers on top; tracked in git, edit in place
-- `src/botamusique/web/templates/*.template.html` — template sources → translated to `src/botamusique/web/*.{lang}.html` alongside them (tracked in git)
+- `src/botamusique/web/templates/*.template.html` — Jinja2 template sources, rendered server-side with `{{ tr('key') }}` lookups into `src/botamusique/lang/<lang>.json` (tracked in git)
 - `src/botamusique/static/js/` — JS source modules (tracked in git, edit in place)
 - `src/botamusique/static/image/` — image assets (tracked in git, edit in place)
 - `tmp/vendor/build_cache.json` — URL-based download cache (gitignored)

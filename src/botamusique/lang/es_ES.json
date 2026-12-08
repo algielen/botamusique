@@ -167,7 +167,7 @@
         "title": "Título",
         "token": "Token",
         "token_required": "Se requiere una token",
-        "token_required_message": "Tú estás accediendo a la interfaz web de {{ name }}.\nUna token es necesaria para otorgarte acceso.<br />\nPor favor, envíe \"{{ command }}\" al bot en mumble para obtener una.",
+        "token_required_message": "Tú estás accediendo a la interfaz web de {name}.\nUna token es necesaria para otorgarte acceso.<br />\nPor favor, envíe \"{command}\" al bot en mumble para obtener una.",
         "type": "Tipo",
         "upload_file": "Subir Fichero",
         "upload_submit": "Subir!",

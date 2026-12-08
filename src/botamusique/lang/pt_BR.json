@@ -167,7 +167,7 @@
         "title": "Título",
         "token": "Token",
         "token_required": "Token necessário",
-        "token_required_message": "Você está acessando a interface web de {{ name }}.\nUm token é necessário para autorizar o seu acesso.<br />\nPor favor, envie \"{{ command }}\" para o robô no Mumble para recebê-lo.",
+        "token_required_message": "Você está acessando a interface web de {name}.\nUm token é necessário para autorizar o seu acesso.<br />\nPor favor, envie \"{command}\" para o robô no Mumble para recebê-lo.",
         "type": "Tipo",
         "upload_file": "Enviar arquivo",
         "upload_submit": "Enviar!",

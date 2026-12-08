@@ -167,7 +167,7 @@
         "title": "Titel",
         "token": "Token",
         "token_required": "Token vereist",
-        "token_required_message": "Je opent de webinterface van {{ name }}.\nEr is een token nodig om je toegang te verlenen.<br />\nStuur \"{{ command }}\" naar de bot in Mumble om er een te krijgen.",
+        "token_required_message": "Je opent de webinterface van {name}.\nEr is een token nodig om je toegang te verlenen.<br />\nStuur \"{command}\" naar de bot in Mumble om er een te krijgen.",
         "type": "Type",
         "upload_file": "Bestand uploaden",
         "upload_submit": "Uploaden!",

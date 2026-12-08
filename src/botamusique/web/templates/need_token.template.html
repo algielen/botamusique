@@ -40,7 +40,7 @@
                 </div>
                 <div class="card-body">
                     <h3>{{ tr('token_required') }}</h3>
-                    {{ tr('token_required_message') }}
+                    {{ tr('token_required_message').format(name=name, command=command) }}
                     <form action="." method="get">
                         <div class="form-group mt-3">
                             <label for="token_input">{{ tr('token') }}</label>
