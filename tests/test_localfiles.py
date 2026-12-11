@@ -138,3 +138,54 @@ def test_parent_replacement_cannot_redirect_an_open_operation(tmp_path, monkeypa
         output.write(b'music')
     assert not (outside / 'song.mp3').exists()
     assert (root / 'old-folder/song.mp3').read_bytes() == b'music'
+
+
+def test_walk_lists_nested_dirs_and_files_anchored(tmp_path):
+    root = tmp_path / 'music'
+    (root / 'a' / 'b').mkdir(parents=True)
+    (root / 'a' / 'song.mp3').write_bytes(b'x')
+    (root / 'a' / 'b' / 'deep.mp3').write_bytes(b'y')
+    (root / 'top.mp3').write_bytes(b'z')
+    store = LocalFiles(root)
+    seen = {rel: sorted(name for name, _ in entries) for rel, entries in store.walk()}
+    assert seen == {'.': ['a', 'top.mp3'], 'a': ['b', 'song.mp3'], 'a/b': ['deep.mp3']}
+    assert set(store.folders().values()) == {'.', 'a', 'a/b'}
+    assert sorted(store.listdir('a')) == ['b', 'song.mp3']
+    assert store.stat('a/b/deep.mp3').st_size == 1
+
+
+def test_walk_skips_linked_directories(tmp_path):
+    root = tmp_path / 'music'
+    root.mkdir()
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'secret.mp3').write_bytes(b'secret')
+    make_link(outside, root / 'escape', directory=True)
+    store = LocalFiles(root)
+    seen = [rel for rel, _ in store.walk()]
+    assert seen == ['.']
+    assert 'escape' not in store.folders().values()
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX directory descriptor semantics')
+def test_walk_cannot_be_redirected_by_a_replaced_directory(tmp_path, monkeypatch):
+    root = tmp_path / 'music'
+    (root / 'folder').mkdir(parents=True)
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    store = LocalFiles(root)
+    original_listdir = os.listdir
+
+    def racing_listdir(fd, *args, **kwargs):
+        names = original_listdir(fd, *args, **kwargs)
+        if names == ['folder']:
+            (root / 'folder').rename(root / 'old-folder')
+            (root / 'folder').symlink_to(outside, target_is_directory=True)
+        return names
+
+    monkeypatch.setattr(os, 'listdir', racing_listdir)
+    seen = [rel for rel, _ in store.walk()]
+    # The walk recursed into the original pinned 'folder', never the symlink.
+    assert 'folder' in seen
+    assert not any('escape' in rel for rel in seen)
+    assert not (outside / 'secret.mp3').exists() or (outside / 'secret.mp3').read_bytes() == b'secret'

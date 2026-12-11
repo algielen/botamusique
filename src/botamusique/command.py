@@ -3,11 +3,9 @@
 import datetime
 import json
 import logging
-import os
 import re
 import secrets
 from html import escape
-from pathlib import Path
 from typing import Any
 
 import regex
@@ -18,7 +16,7 @@ from botamusique import media, util
 from botamusique.constants import commands
 from botamusique.constants import tr_cli as tr
 from botamusique.database import Condition, MusicDatabase, SettingsDatabase
-from botamusique.localfiles import LocalFiles
+from botamusique.localfiles import LocalFiles, UnsafePath, is_safe_dir
 from botamusique.media.cache import CachedItemWrapper
 from botamusique.media.url_from_playlist import get_playlist_info
 from botamusique.mumbleBot import MumbleBot
@@ -1161,20 +1159,15 @@ def _collapse_single_subdir(local: LocalFiles, name: str) -> str:
     current = name
     while True:
         try:
-            entries = list(os.scandir(local.path(current)))
-        except OSError:
+            entries = local.scandir(current)
+        except (OSError, UnsafePath):
             return current
         if len(entries) != 1:
             return current
-        child = entries[0]
-        if not child.is_dir(follow_symlinks=False):
+        child, info = entries[0]
+        if not is_safe_dir(info):
             return current
-        try:
-            if not local._safe_dir(Path(local.path(current)) / child.name):
-                return current
-        except OSError, ValueError:
-            return current
-        current = f"{current}/{child.name}"
+        current = f"{current}/{child}"
 
 
 def _list_dir_entries(bot: MumbleBot) -> list[tuple[str, str]]:

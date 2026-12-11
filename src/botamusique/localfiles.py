@@ -1,24 +1,62 @@
 """Local media storage. Names from requests are never filesystem capabilities."""
+
+import ctypes
 import hashlib
 import os
 import stat
 from contextlib import contextmanager
+from ctypes import wintypes
 from pathlib import Path, PureWindowsPath
 
 FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+FILE_ATTRIBUTE_DIRECTORY = 0x10
+
+# Windows API constants
+_GENERIC_READ = 0x80000000
+_GENERIC_WRITE = 0x40000000
+_DELETE_ACCESS = 0x00010000
+_FILE_READ_ATTRIBUTES = 0x0080
+_FILE_SHARE_READ = 0x00000001
+_OPEN_EXISTING = 3
+_CREATE_ALWAYS = 1
+_FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+_FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+_FILE_DISPOSITION_INFO_EX = 21
+_FILE_DISPOSITION_POSIX_SEMANTICS = 0x00000002
 
 
 def _windows_api():
-    import ctypes
-    from ctypes import wintypes
-
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
     kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
                                    wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
     kernel.CreateFileW.restype = wintypes.HANDLE
     kernel.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel.CloseHandle.restype = wintypes.BOOL
+    kernel.GetFileInformationByHandle.argtypes = [wintypes.HANDLE, wintypes.LPVOID]
+    kernel.GetFileInformationByHandle.restype = wintypes.BOOL
+    kernel.SetFileInformationByHandle.argtypes = [wintypes.HANDLE, wintypes.DWORD,
+                                                  wintypes.LPVOID, wintypes.DWORD]
+    kernel.SetFileInformationByHandle.restype = wintypes.BOOL
     return kernel
+
+
+class _BY_HANDLE_FILE_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ('dwFileAttributes', wintypes.DWORD),
+        ('ftCreationTime', wintypes.FILETIME),
+        ('ftLastAccessTime', wintypes.FILETIME),
+        ('ftLastWriteTime', wintypes.FILETIME),
+        ('dwVolumeSerialNumber', wintypes.DWORD),
+        ('nFileSizeHigh', wintypes.DWORD),
+        ('nFileSizeLow', wintypes.DWORD),
+        ('nNumberOfLinks', wintypes.DWORD),
+        ('nFileIndexHigh', wintypes.DWORD),
+        ('nFileIndexLow', wintypes.DWORD),
+    ]
+
+
+class _FILE_DISPOSITION_INFO_EX(ctypes.Structure):
+    _fields_ = [('flags', wintypes.DWORD)]
 
 
 class UnsafePath(ValueError):
@@ -38,12 +76,46 @@ def relative_parts(name: str) -> list[str]:
 
 def _check(path):
     info = os.lstat(path)
-    if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & FILE_ATTRIBUTE_REPARSE_POINT:
+    if stat.S_ISLNK(info.st_mode) or _is_reparse(info):
         raise UnsafePath('Links and reparse points are forbidden')
     return info
 
 
+def _is_reparse(info) -> bool:
+    return bool(getattr(info, 'st_file_attributes', 0) & FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def is_safe_dir(info) -> bool:
+    """True for a plain directory: not a link, not a reparse point."""
+    return (stat.S_ISDIR(info.st_mode) and not stat.S_ISLNK(info.st_mode)
+            and not _is_reparse(info))
+
+
+class _Pin:
+    """A pinned directory chain: a POSIX directory fd, or Windows
+    deny-write/delete handles that keep the ancestors from being renamed
+    or converted into reparse points while held."""
+
+    def __init__(self):
+        self.fd = None
+        self.handles = []
+        self.kernel = None
+
+    def release(self):
+        if self.fd is not None:
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+            self.fd = None
+        if self.handles:
+            for handle in reversed(self.handles):
+                self.kernel.CloseHandle(handle)
+            self.handles = []
+
+
 class LocalFiles:
+
     def __init__(self, root: str | Path):
         self.root = Path(os.path.abspath(root))
 
@@ -59,38 +131,40 @@ class LocalFiles:
                 continue
         return str(self.root.joinpath(*parts))
 
-    @contextmanager
-    def parent(self, name, create=False):
-        """Pin parent directories; POSIX operations use no-follow directory FDs."""
-        parts = relative_parts(name)
+    def _open_chain(self, parts, create=False):
+        """Open and pin the directory chain root/parts (each verified to be a
+        plain directory). Returns (pin, leaf): on POSIX the parent dir fd and
+        the leaf component name; on Windows the pin holding the handles and the
+        full leaf path."""
+        pin = _Pin()
         if os.name == 'nt':
-            # Deny write/delete sharing: ancestors cannot be renamed or converted
-            # into reparse points while we operate beneath them.
-            import ctypes
-            from ctypes import wintypes
             kernel = _windows_api()
-            handles = []
+            pin.kernel = kernel
             current = Path(self.root.anchor)
             try:
-                for part in (*self.root.parts[1:], *parts[:-1]):
+                for part in (*self.root.parts[1:], *parts):
                     current /= part
                     if create and not current.exists():
                         current.mkdir()
-                    handle = kernel.CreateFileW(str(current), 0x80000000, 1, None, 3, 0x02200000, None)
+                    handle = kernel.CreateFileW(str(current), _GENERIC_READ, _FILE_SHARE_READ,
+                                                None, _OPEN_EXISTING,
+                                                _FILE_FLAG_BACKUP_SEMANTICS | _FILE_FLAG_OPEN_REPARSE_POINT, None)
                     if handle == wintypes.HANDLE(-1).value:
                         raise ctypes.WinError(ctypes.get_last_error())
-                    handles.append(handle)
+                    pin.handles.append(handle)
                     info = _check(current)
                     if not stat.S_ISDIR(info.st_mode):
                         raise UnsafePath('Expected a directory')
-                yield None, self.path(name)
-            finally:
-                for handle in reversed(handles):
-                    kernel.CloseHandle(handle)
+                leaf = str(self.root.joinpath(*parts)) if parts else str(self.root)
+                return pin, leaf
+            except BaseException:
+                pin.release()
+                raise
         else:
             fd = os.open(self.root.anchor, os.O_RDONLY | os.O_DIRECTORY)
+            pin.fd = fd
             try:
-                for part in (*self.root.parts[1:], *parts[:-1]):
+                for part in (*self.root.parts[1:], *parts):
                     if create:
                         try:
                             os.mkdir(part, dir_fd=fd)
@@ -99,41 +173,69 @@ class LocalFiles:
                     new = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
                     os.close(fd)
                     fd = new
-                yield fd, parts[-1]
-            finally:
-                os.close(fd)
+                    pin.fd = fd
+                return pin, (parts[-1] if parts else None)
+            except BaseException:
+                pin.release()
+                raise
+
+    @contextmanager
+    def parent(self, name, create=False):
+        """Pin parent directories; POSIX operations use no-follow directory FDs."""
+        parts = relative_parts(name)
+        pin, leaf = self._open_chain(parts[:-1], create=create)
+        try:
+            if os.name == 'nt':
+                yield None, str(self.root.joinpath(*parts))
+            else:
+                yield pin.fd, leaf
+        finally:
+            pin.release()
 
     def open(self, name, create=False):
-        with self.parent(name, create=create) as (parent, leaf):
+        parts = relative_parts(name)
+        pin, leaf = self._open_chain(parts[:-1], create=create)
+        fd = None
+        try:
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL if create else os.O_RDONLY
             if os.name == 'nt':
-                import ctypes
                 import msvcrt
-                from ctypes import wintypes
                 kernel = _windows_api()
-                handle = kernel.CreateFileW(leaf, 0x40000000 if create else 0x80000000,
-                                            1, None, 1 if create else 3, 0x00200000, None)
+                path = str(self.root.joinpath(*parts))
+                handle = kernel.CreateFileW(path, _GENERIC_WRITE if create else _GENERIC_READ,
+                                            _FILE_SHARE_READ, None, _CREATE_ALWAYS if create else _OPEN_EXISTING,
+                                            _FILE_FLAG_OPEN_REPARSE_POINT, None)
                 if handle == wintypes.HANDLE(-1).value:
                     error = ctypes.get_last_error()
                     if error in (80, 183):
-                        raise FileExistsError(leaf)
+                        raise FileExistsError(path)
                     raise ctypes.WinError(error)
                 try:
                     fd = msvcrt.open_osfhandle(handle, flags & (os.O_RDONLY | os.O_WRONLY) | os.O_BINARY)
                 except BaseException:
                     kernel.CloseHandle(handle)
                     raise
-            else:
-                fd = os.open(leaf, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=parent)
-            try:
                 info = os.fstat(fd)
-                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                        or getattr(info, 'st_file_attributes', 0) & FILE_ATTRIBUTE_REPARSE_POINT):
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or _is_reparse(info)):
                     raise UnsafePath('Only regular files with one hard link are allowed')
-                return os.fdopen(fd, 'wb' if create else 'rb')
-            except BaseException:
+                fileobj = os.fdopen(fd, 'wb' if create else 'rb')
+                fd = None
+                pin.release()
+                return fileobj
+            else:
+                fd = os.open(leaf, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=pin.fd)
+                info = os.fstat(fd)
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or _is_reparse(info)):
+                    raise UnsafePath('Only regular files with one hard link are allowed')
+                fileobj = os.fdopen(fd, 'wb' if create else 'rb')
+                fd = None
+                pin.release()
+                return fileobj
+        except BaseException:
+            if fd is not None:
                 os.close(fd)
-                raise
+            pin.release()
+            raise
 
     def delete(self, name):
         with self.parent(name) as (parent, leaf):
@@ -142,21 +244,52 @@ class LocalFiles:
                 raise UnsafePath('Only regular files may be deleted')
             os.unlink(leaf, dir_fd=parent)
 
-    def folders(self) -> dict[str, str]:
-        self.path('__root_check__')
-        result = {folder_id('.'): '.'}
-        for root, dirs, _ in os.walk(self.root, followlinks=False):
-            dirs[:] = [d for d in dirs if self._safe_dir(Path(root) / d)]
-            for directory in dirs:
-                name = (Path(root) / directory).relative_to(self.root).as_posix()
-                result[folder_id(name)] = name
-        return result
-
-    def _safe_dir(self, path):
+    def scandir(self, name='.'):
+        """List (entry_name, lstat_info) of one directory with the whole chain pinned."""
+        parts = [] if name in ('.', '') else relative_parts(name)
+        pin, _ = self._open_chain(parts)
         try:
-            return stat.S_ISDIR(_check(self.path(path.relative_to(self.root).as_posix())).st_mode)
-        except (OSError, UnsafePath):
-            return False
+            if pin.fd is not None:
+                return [(entry, os.stat(entry, dir_fd=pin.fd, follow_symlinks=False))
+                        for entry in os.listdir(pin.fd)]
+            path = str(self.root.joinpath(*parts)) if parts else str(self.root)
+            return [(entry.name, entry.stat(follow_symlinks=False)) for entry in os.scandir(path)]
+        finally:
+            pin.release()
+
+    def listdir(self, name='.') -> list[str]:
+        return [entry for entry, _ in self.scandir(name)]
+
+    def walk(self):
+        """Yield (relative_posix_dir, entries) for every directory, each
+        enumerated while its directory chain is pinned."""
+        yield from self._walk([])
+
+    def _walk(self, parts):
+        rel = '/'.join(parts) if parts else '.'
+        entries = self.scandir(rel)
+        yield rel, entries
+        for entry, info in entries:
+            if is_safe_dir(info):
+                yield from self._walk(parts + [entry])
+
+    def stat(self, name):
+        """lstat of one entry with the parent chain pinned."""
+        parts = relative_parts(name)
+        pin, leaf = self._open_chain(parts[:-1])
+        try:
+            if pin.fd is not None:
+                return os.stat(leaf, dir_fd=pin.fd, follow_symlinks=False)
+            return _check(str(self.root.joinpath(*parts)))
+        finally:
+            pin.release()
+
+    def folders(self) -> dict[str, str]:
+        result = {folder_id('.'): '.'}
+        for rel, _ in self.walk():
+            if rel != '.':
+                result[folder_id(rel)] = rel
+        return result
 
 
 def folder_id(name):

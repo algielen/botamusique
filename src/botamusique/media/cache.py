@@ -200,15 +200,14 @@ class MusicCache(dict):
         filelist = []
         store = LocalFiles(path)
         try:
-            folders = store.folders().values()
-            for folder in folders:
+            # Anchored walk: every directory is enumerated while its chain is pinned.
+            for folder, entries in store.walk():
                 if folder != '.' and folder in self.config.get('bot', 'ignored_folders'):
                     continue
-                directory = store.root if folder == '.' else store.path(folder)
-                for entry in os.scandir(directory):
-                    if entry.name in self.config.get('bot', 'ignored_files'):
+                for entry, _info in entries:
+                    if entry in self.config.get('bot', 'ignored_files'):
                         continue
-                    relative = entry.name if folder == '.' else folder + '/' + entry.name
+                    relative = entry if folder == '.' else folder + '/' + entry
                     try:
                         with store.open(relative) as source:
                             mime = filetype.guess_mime(source)
