@@ -58,17 +58,40 @@ defaults for library backward compatibility. Tests cover trusted,
 self-signed, expired and wrong-host certificates plus pin accept/reject
 against real TLS handshakes (`tests/test_tls.py`, `cryptography` dev dep).
 
-## Known residual risks (accepted, trusted-folder threat model)
+## Depth-scan follow-ups (2026-12-11, run 20261211-203418-94f01d) — fixed
 
+- Residual chat markup injection through unescaped `tr()` interpolations
+  (format_title/url/tags/regex errors, PlaylistURLItem.format_song_string):
+  all escaped at the call sites; regression test in tests/test_constants.py.
+- Web auth: unknown `auth_method` failed open — now fails closed (403) plus a
+  startup warning. Token accepted via POST form / Bearer header; the token page
+  uses POST. CSRF: cross-origin state-changing requests rejected.
+  Proxy headers only honored from `trusted_proxies` (default loopback).
+  Uploads enforce `max_upload_file_size` (413). Passwords: PBKDF2-SHA256/600k
+  with legacy verify + rehash on login.
+- Radio `icy-metaint` unbounded read capped; pymumble debug logs no longer
+  contain the password/tokens; `.dockerignore` excludes secrets and local
+  data from the image build context (Docker build verified).
+
+## Known residual risks (accepted)
+
+- SSRF (CWE-918, by design): the bot fetches user-supplied URLs/radio streams
+  via yt-dlp/ffmpeg/requests; only http(s) URLs are accepted, but there is no
+  private-address allowlist because self-hosted streams are a core use case.
+  Trusted Mumble users are the threat boundary here.
 - On POSIX, a leaf renamed over between the delete-open and the unlinkat can
   still be unlinked instead of the validated inode; the post-unlink fstat now
   detects this and raises instead of failing silently. Closing it fully needs
   a delete-by-inode primitive Linux does not offer.
 - Local filesystem races in general require write access to the music/tmp
   folders; the bot runs as a single trusted user against those folders.
-- Web-interface passwords use PBKDF2-HMAC-SHA1 at 100k iterations (low; a leaked
-  settings DB is cheaper to brute-force than current guidance allows; consider
-  raising iterations/SHA-256 in a future change).
+- Admin checks (`is_admin`) match the Mumble display name, which is unique among
+  connected users but not cryptographically bound to a registered account;
+  `web_access_requires_registration` mitigates the web side.
+- `delete_allowed` defaults to True (existing product behavior): library
+  deletion from chat is available to all channel users when enabled.
+- Token-in-URL (`?token=`) remains supported for API links; the web UI uses
+  POST. Tokens are stored hashed and expire per `token_ttl`.
 
 ## Validation
 

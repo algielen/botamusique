@@ -12,6 +12,10 @@ Versions correspond to the git tags; the current version is aligned with `versio
 - **Security:** file deletion validates and removes the exact opened inode (POSIX: no-follow open + fstat + unlinkat with replacement detection; Windows: delete-by-handle via `SetFileInformationByHandle`), closing the validate-then-unlink race.
 - **Security:** on Windows, ancestor directory pins are retained for the whole ffmpeg playback instead of being released when the media file is opened, so the pathname ffmpeg reopens cannot be redirected mid-playback.
 - **Security:** a failed web upload after the file was saved now removes the stored file and rolls back the folder-label registration instead of leaving an orphaned file for the next rescan.
+- **Security:** remaining unescaped values in HTML chat messages are now escaped (playlist-item titles/URLs, tag lists, regex errors) — closes the residual chat markup injection.
+- **Security:** web interface hardening — unknown `auth_method` fails closed (403) with a startup warning; the access token is accepted via POST form or `Authorization: Bearer` (the token page no longer puts it in the URL); state-changing requests with a cross-origin `Origin`/`Referer` are rejected (CSRF); `X-Script-Name`/`X-Scheme`/`X-Real-IP` are only honored from `trusted_proxies` (new option, default loopback); uploads enforce `max_upload_file_size` server-side (413); web passwords move to PBKDF2-HMAC-SHA256/600k with transparent upgrade of legacy hashes.
+- **Security:** radio metadata reads are capped (server-controlled `icy-metaint`), pymumble no longer logs credentials at debug level, and `.dockerignore` keeps secrets/local data out of the image build context.
+- **Behavior note:** reverse proxies running on another host must be added to `webinterface trusted_proxies` for the proxy headers to take effect.
 
 ## [v8.11.0] - 2026-12-08
 
