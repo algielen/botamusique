@@ -407,7 +407,12 @@ class Mumble(threading.Thread):
             authenticate.tokens.extend(self.tokens)
             authenticate.opus = True
             authenticate.client_type = self.client_type
-            self.Log.debug("sending: authenticate: %s", authenticate)
+            # Never log credentials: redact password and tokens.
+            self.Log.debug(
+                "sending: authenticate: username=%s password=<redacted> tokens=<redacted> opus=%s",
+                self.user,
+                authenticate.opus,
+            )
             self.send_message(PYMUMBLE_MSG_TYPES_AUTHENTICATE, authenticate)
         except ssl.SSLCertVerificationError as e:
             self.Log.error(

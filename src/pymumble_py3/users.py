@@ -236,7 +236,12 @@ class User(dict):
             authenticate.tokens.extend(self.mumble_object.tokens)
             authenticate.tokens.extend([token])
             authenticate.opus = True
-            self.mumble_object.Log.debug("sending: authenticate: %s", authenticate)
+            # Never log credentials: redact password and tokens.
+            self.mumble_object.Log.debug(
+                "sending: authenticate: username=%s password=<redacted> tokens=<redacted> opus=%s",
+                self.mumble_object.user,
+                authenticate.opus,
+            )
             self.mumble_object.send_message(PYMUMBLE_MSG_TYPES_AUTHENTICATE, authenticate)
 
         session = self.mumble_object.users.myself_session

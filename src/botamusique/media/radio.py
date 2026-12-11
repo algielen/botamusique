@@ -87,11 +87,13 @@ def get_radio_title(url: str) -> str:
     log.debug("radio: fetching radio server description")
     try:
         r = requests.get(url, headers={"Icy-MetaData": "1"}, stream=True, timeout=10)
-        icy_metaint_header = int(r.headers["icy-metaint"])
+        # The server controls icy-metaint: cap the reads so a malicious stream
+        # cannot make us buffer an unbounded amount.
+        icy_metaint_header = min(int(r.headers["icy-metaint"]), 1024 * 1024)
         r.raw.read(icy_metaint_header)
 
         metadata_length = struct.unpack("B", r.raw.read(1))[0] * 16  # length byte
-        metadata = r.raw.read(metadata_length).rstrip(b"\0")
+        metadata = r.raw.read(min(metadata_length, 64 * 1024)).rstrip(b"\0")
         logging.info(metadata)
         # extract title from the metadata
         m = re.search(rb"StreamTitle='([^']*)';", metadata)

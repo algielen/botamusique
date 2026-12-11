@@ -1,3 +1,21 @@
 .git/
 .venv/
 .github/
+# Never bake runtime secrets or local data into the image build context.
+configuration.ini
+*.ini.db
+*.db
+settings-*.db
+music.db
+music_folder/
+tmp/
+data/
+.sunfire/
+__pycache__/
+*.pyc
+.pytest_cache/
+dist/
+tests/
+ideas.md
+SECURITY_REMEDIATION.md
+wslc-*.ps1
