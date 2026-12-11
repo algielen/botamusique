@@ -21,8 +21,9 @@ _OPEN_EXISTING = 3
 _CREATE_ALWAYS = 1
 _FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
 _FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
-_FILE_DISPOSITION_INFO_EX = 21
-_FILE_DISPOSITION_POSIX_SEMANTICS = 0x00000002
+FILE_DISPOSITION_INFO_EX = 21
+FILE_DISPOSITION_DELETE = 0x00000001
+FILE_DISPOSITION_POSIX_SEMANTICS = 0x00000002
 
 
 def _windows_api():
@@ -55,7 +56,7 @@ class _BY_HANDLE_FILE_INFORMATION(ctypes.Structure):
     ]
 
 
-class _FILE_DISPOSITION_INFO_EX(ctypes.Structure):
+class _FileDispositionInfoEx(ctypes.Structure):
     _fields_ = [('flags', wintypes.DWORD)]
 
 
@@ -238,11 +239,64 @@ class LocalFiles:
             raise
 
     def delete(self, name):
-        with self.parent(name) as (parent, leaf):
-            info = os.stat(leaf, dir_fd=parent, follow_symlinks=False) if parent is not None else _check(leaf)
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise UnsafePath('Only regular files may be deleted')
-            os.unlink(leaf, dir_fd=parent)
+        """Delete one regular file, validated on the exact inode that is removed.
+
+        POSIX: open the leaf no-follow via the pinned parent FD, validate by
+        fstat, unlinkat; a post-unlink fstat detects a leaf replaced between
+        open and unlink. Windows: delete by handle (FILE_DISPOSITION_INFO_EX
+        with POSIX semantics), which removes exactly the opened inode.
+        """
+        parts = relative_parts(name)
+        pin, leaf = self._open_chain(parts[:-1])
+        try:
+            if pin.fd is not None:
+                fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=pin.fd)
+                try:
+                    info = os.fstat(fd)
+                    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                            or is_reparse(info)):
+                        raise UnsafePath('Only regular files may be deleted')
+                    os.unlink(leaf, dir_fd=pin.fd)
+                    if os.fstat(fd).st_nlink != 0:
+                        # The directory entry was replaced between open and
+                        # unlink; the validated inode is still linked.
+                        raise UnsafePath('Directory entry was replaced before deletion')
+                finally:
+                    os.close(fd)
+            else:
+                self._delete_by_handle(str(self.root.joinpath(*parts)))
+        finally:
+            pin.release()
+
+    def _delete_by_handle(self, path):
+        kernel = _windows_api()
+        handle = kernel.CreateFileW(path, _DELETE_ACCESS | _FILE_READ_ATTRIBUTES,
+                                   _FILE_SHARE_READ, None, _OPEN_EXISTING,
+                                   _FILE_FLAG_OPEN_REPARSE_POINT | _FILE_FLAG_BACKUP_SEMANTICS, None)
+        if handle == wintypes.HANDLE(-1).value:
+            error = ctypes.get_last_error()
+            if error == 2:
+                raise FileNotFoundError(path)
+            raise ctypes.WinError(error)
+        try:
+            info = _BY_HANDLE_FILE_INFORMATION()
+            if not kernel.GetFileInformationByHandle(handle, ctypes.byref(info)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY
+                    or info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT
+                    or info.nNumberOfLinks != 1):
+                raise UnsafePath('Only regular files with one hard link may be deleted')
+            # Delete-by-handle: marks exactly this opened inode for deletion,
+            # which completes when the handle closes (a renamed replacement
+            # cannot be unlinked instead, closing the validate-then-unlink race).
+            disposition = _FileDispositionInfoEx(
+                FILE_DISPOSITION_DELETE | FILE_DISPOSITION_POSIX_SEMANTICS)
+            if not kernel.SetFileInformationByHandle(
+                    handle, FILE_DISPOSITION_INFO_EX, ctypes.byref(disposition),
+                    ctypes.sizeof(disposition)):
+                raise ctypes.WinError(ctypes.get_last_error())
+        finally:
+            kernel.CloseHandle(handle)
 
     def scandir(self, name='.'):
         """List (entry_name, lstat_info) of one directory with the whole chain pinned."""

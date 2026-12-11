@@ -189,3 +189,50 @@ def test_walk_cannot_be_redirected_by_a_replaced_directory(tmp_path, monkeypatch
     assert 'folder' in seen
     assert not any('escape' in rel for rel in seen)
     assert not (outside / 'secret.mp3').exists() or (outside / 'secret.mp3').read_bytes() == b'secret'
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX directory descriptor semantics')
+def test_delete_detects_leaf_replaced_between_open_and_unlink(tmp_path, monkeypatch):
+    store = LocalFiles(tmp_path)
+    with store.open('song.mp3', create=True) as output:
+        output.write(b'music')
+    original_open = os.open
+    original_unlink = os.unlink
+
+    def racing_unlink(path, *args, **kwargs):
+        # Attacker renames a different file over the leaf before the unlink.
+        os.rename(tmp_path / 'song.mp3', tmp_path / 'moved.mp3')
+        (tmp_path / 'song.mp3').write_bytes(b'attacker')
+        return original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'unlink', racing_unlink)
+    with pytest.raises(UnsafePath):
+        store.delete('song.mp3')
+    # The validated inode was not the one unlinked: it is still linked.
+    assert (tmp_path / 'moved.mp3').read_bytes() == b'music'
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows delete-by-handle semantics')
+def test_windows_delete_removes_exactly_the_opened_file(tmp_path):
+    store = LocalFiles(tmp_path)
+    with store.open('song.mp3', create=True) as output:
+        output.write(b'music')
+    store.delete('song.mp3')
+    assert not (tmp_path / 'song.mp3').exists()
+    with pytest.raises(FileNotFoundError):
+        store.delete('song.mp3')
+    (tmp_path / 'dir').mkdir()
+    with pytest.raises(UnsafePath):
+        store.delete('dir')
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows junction handling')
+def test_windows_delete_rejects_junction_leaf(tmp_path):
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'victim.mp3').write_bytes(b'victim')
+    make_link(outside / 'victim.mp3', tmp_path / 'link.mp3')
+    store = LocalFiles(tmp_path)
+    with pytest.raises((OSError, UnsafePath)):
+        store.delete('link.mp3')
+    assert (outside / 'victim.mp3').read_bytes() == b'victim'
