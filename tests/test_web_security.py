@@ -124,6 +124,22 @@ def test_reverse_proxied_ignores_headers_from_untrusted_peer():
     assert seen['script_name'] == '/myprefix' and seen['remote'] == '10.0.0.9' and seen['scheme'] == 'https'
 
 
+def test_reverse_proxied_warns_once_when_ignoring_untrusted_headers(caplog):
+    def app(environ, start_response):
+        start_response('200 OK', [])
+        return [b'']
+
+    wrapped = ReverseProxied(app, ('127.0.0.0/8', '::1'))
+    env = {'REMOTE_ADDR': '203.0.113.5', 'PATH_INFO': '/x',
+           'HTTP_X_REAL_IP': '10.0.0.9'}
+    with caplog.at_level('WARNING', logger='bot'):
+        list(wrapped(dict(env), lambda *a: None))
+        list(wrapped(dict(env), lambda *a: None))
+    warnings = [r for r in caplog.records if 'trusted_proxies' in r.message]
+    assert len(warnings) == 1  # warned once per peer, not per request
+    assert '203.0.113.5' in warnings[0].message
+
+
 def test_upload_over_max_size_returns_413_and_removes_file(tmp_path):
     bot, settings = make_bot(tmp_path)  # max_upload_file_size = 1K
     grant_token(bot, settings)

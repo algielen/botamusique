@@ -100,6 +100,7 @@ class ReverseProxied(object):
             for net in trusted_proxies
             if net.strip()
         ]
+        self._warned_peers: set[str] = set()
 
     def _peer_is_trusted(self, environ: MutableMapping[str, Any]) -> bool:
         remote = environ.get("REMOTE_ADDR", "")
@@ -126,6 +127,21 @@ class ReverseProxied(object):
             real_ip = environ.get("HTTP_X_REAL_IP", "")
             if real_ip:
                 environ["REMOTE_ADDR"] = real_ip
+        elif any(
+            environ.get(h)
+            for h in ("HTTP_X_SCRIPT_NAME", "HTTP_X_SCHEME", "HTTP_X_REAL_IP")
+        ):
+            # Warn once per peer so existing reverse-proxy users see why their
+            # prefix/scheme/client-IP stopped applying after the upgrade.
+            remote = environ.get("REMOTE_ADDR", "")
+            if remote not in self._warned_peers:
+                self._warned_peers.add(remote)
+                log.warning(
+                    "web: ignoring X-Script-Name/X-Scheme/X-Real-IP from untrusted peer %s. "
+                    "If this is your reverse proxy, add its address/CIDR to "
+                    "'trusted_proxies' in the [webinterface] section of configuration.ini.",
+                    remote,
+                )
         return self.app(environ, start_response)
 
 
