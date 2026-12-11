@@ -322,6 +322,9 @@ def warn_insecure_webinterface(bot: MumbleBot, addr: str) -> str:
             log.warning("SECURITY: auth_method = password but 'user'/'password' is empty in "
                         "configuration.ini. The master credential is disabled; make sure "
                         "per-user web accounts are configured, or set 'user'/'password'.")
+    elif auth_method not in ('none', 'token'):
+        log.warning("SECURITY: unknown auth_method %r; the web interface will reject all "
+                    "requests (fail closed). Use 'none', 'token' or 'password'.", auth_method)
 
     if not flask_secret or flask_secret == 'ChangeThisPassword':
         if auth_method != 'none':

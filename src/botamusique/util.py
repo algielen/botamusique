@@ -3,6 +3,7 @@
 
 import datetime
 import hashlib
+import hmac
 import html
 import io
 import json
@@ -374,19 +375,37 @@ def is_token_expired(user_dict: dict[str, Any], ttl_seconds: int) -> bool:
 
 
 def get_salted_password_hash(password: str) -> tuple[str, str]:
-    salt = os.urandom(10)
-    hashed = hashlib.pbkdf2_hmac("sha1", password.encode("utf-8"), salt, 100000)
+    salt = os.urandom(16)
+    hashed = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 600000)
 
     return hashed.hex(), salt.hex()
 
 
 def verify_password(password: str, salted_hash: str, salt: str) -> bool:
+    """Constant-time verify. Accepts the current PBKDF2-HMAC-SHA256/600k hashes
+    and legacy PBKDF2-HMAC-SHA1/100k hashes (rehashed on next login)."""
     hashed = hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), bytearray.fromhex(salt), 600000
+    )
+    if hmac.compare_digest(hashed.hex(), salted_hash):
+        return True
+    legacy = hashlib.pbkdf2_hmac(
         "sha1", password.encode("utf-8"), bytearray.fromhex(salt), 100000
     )
-    if hashed.hex() == salted_hash:
-        return True
-    return False
+    return hmac.compare_digest(legacy.hex(), salted_hash)
+
+
+def is_legacy_password_hash(password: str, salted_hash: str, salt: str) -> bool:
+    """True when the stored hash matches only the legacy SHA1/100k parameters."""
+    hashed = hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), bytearray.fromhex(salt), 600000
+    )
+    if hmac.compare_digest(hashed.hex(), salted_hash):
+        return False
+    legacy = hashlib.pbkdf2_hmac(
+        "sha1", password.encode("utf-8"), bytearray.fromhex(salt), 100000
+    )
+    return hmac.compare_digest(legacy.hex(), salted_hash)
 
 
 def get_supported_language() -> list[Any]:
