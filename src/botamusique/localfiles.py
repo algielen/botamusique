@@ -115,6 +115,35 @@ class _Pin:
             self.handles = []
 
 
+class PinnedFile:
+    """File object that keeps its Windows ancestor pin alive until close().
+
+    On Windows a subprocess reopens the media path by name, so the ancestor
+    pinning handles must outlive LocalFiles.open(); they are released when
+    the file is closed (the bot holds the input open for the whole playback).
+    """
+
+    def __init__(self, fileobj, pin):
+        self._fileobj = fileobj
+        self._pin = pin
+
+    def __getattr__(self, item):
+        return getattr(self._fileobj, item)
+
+    def close(self):
+        try:
+            self._fileobj.close()
+        finally:
+            self._pin.release()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+        return False
+
+
 class LocalFiles:
 
     def __init__(self, root: str | Path):
@@ -221,8 +250,9 @@ class LocalFiles:
                     raise UnsafePath('Only regular files with one hard link are allowed')
                 fileobj = os.fdopen(fd, 'wb' if create else 'rb')
                 fd = None
-                pin.release()
-                return fileobj
+                # Retain the ancestor pin until the file is closed: ffmpeg
+                # reopens the media path by name for the whole playback.
+                return PinnedFile(fileobj, pin)
             else:
                 fd = os.open(leaf, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=pin.fd)
                 info = os.fstat(fd)

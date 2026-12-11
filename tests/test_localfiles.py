@@ -236,3 +236,31 @@ def test_windows_delete_rejects_junction_leaf(tmp_path):
     with pytest.raises((OSError, UnsafePath)):
         store.delete('link.mp3')
     assert (outside / 'victim.mp3').read_bytes() == b'victim'
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows ancestor pinning')
+def test_windows_open_retains_ancestor_pin_until_close(tmp_path):
+    store = LocalFiles(tmp_path)
+    with store.open('folder/song.mp3', create=True) as output:
+        output.write(b'music')
+    source = store.open('folder/song.mp3')
+    try:
+        # While the file is open, the pinned ancestors cannot be renamed or
+        # converted to reparse points — ffmpeg reopens the path by name.
+        with pytest.raises(OSError):
+            (tmp_path / 'folder').rename(tmp_path / 'moved')
+        assert source.read() == b'music'
+    finally:
+        source.close()
+    # After close the pin is released.
+    (tmp_path / 'folder').rename(tmp_path / 'moved')
+    assert (tmp_path / 'moved' / 'song.mp3').exists()
+
+
+def test_opened_file_remains_usable_as_stream(tmp_path):
+    store = LocalFiles(tmp_path)
+    with store.open('song.mp3', create=True) as output:
+        output.write(b'music')
+    with store.open('song.mp3') as source:
+        assert source.fileno() >= 0
+        assert source.read() == b'music'
