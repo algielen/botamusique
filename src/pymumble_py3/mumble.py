@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import hashlib
 import logging
 import platform
 import select
@@ -92,16 +93,41 @@ def _wrap_socket(
     certfile: str | None = None,
     verify_mode: ssl.VerifyMode = ssl.CERT_NONE,
     server_hostname: str | None = None,
+    cafile: str | None = None,
+    capath: str | None = None,
 ) -> ssl.SSLSocket:
     ssl_context = ssl.create_default_context()
     ssl_context.minimum_version = ssl.TLSVersion.TLSv1_2
     if certfile:
         ssl_context.load_cert_chain(certfile, keyfile)
+    if cafile or capath:
+        ssl_context.load_verify_locations(cafile=cafile, capath=capath)
     ssl_context.check_hostname = (verify_mode != ssl.CERT_NONE) and (
         server_hostname is not None
     )
     ssl_context.verify_mode = verify_mode
     return ssl_context.wrap_socket(sock, server_hostname=server_hostname)
+
+
+def _normalize_fingerprint(fingerprint: str) -> str:
+    return fingerprint.strip().lower().replace(":", "").replace(" ", "")
+
+
+def check_pinned_fingerprint(ssl_sock: ssl.SSLSocket, expected_fingerprint: str) -> None:
+    """Verify the peer certificate's SHA-256 fingerprint against the pinned value.
+
+    Raises ssl.SSLError when the peer certificate is missing or the
+    fingerprint does not match.
+    """
+    der = ssl_sock.getpeercert(binary_form=True)
+    if der is None:
+        raise ssl.SSLError("Pinned fingerprint set but the peer presented no certificate")
+    digest = hashlib.sha256(der).hexdigest()
+    if digest != _normalize_fingerprint(expected_fingerprint):
+        raise ssl.SSLError(
+            f"Peer certificate fingerprint {digest} does not match "
+            f"the pinned {_normalize_fingerprint(expected_fingerprint)}"
+        )
 
 
 class Mumble(threading.Thread):
@@ -123,6 +149,11 @@ class Mumble(threading.Thread):
         stereo: bool = False,
         debug: bool = False,
         client_type: int = 0,
+        verify_mode: ssl.VerifyMode = ssl.CERT_NONE,
+        server_hostname: str | None = None,
+        cafile: str | None = None,
+        capath: str | None = None,
+        pinned_fingerprint: str | None = None,
     ) -> None:
         """
         host=mumble server hostname or address
@@ -136,6 +167,15 @@ class Mumble(threading.Thread):
         stereo=enable stereo transmission
         debug=if True, send debugging messages (lot of...) to the stdout
         client_type=if 1, flag connection as bot
+        verify_mode=ssl.CERT_NONE (default, INSECURE: no certificate checks) or
+            ssl.CERT_REQUIRED to validate the server certificate chain and hostname
+        server_hostname=hostname to verify the certificate against (defaults to
+            host when verify_mode requires it); needed when host is an IP
+            address whose certificate carries only DNS SANs
+        cafile/capath=optional PEM CA bundle / CA directory to trust in addition
+            to the system store (e.g. a self-signed Mumble server certificate)
+        pinned_fingerprint=optional SHA-256 hex fingerprint of the expected peer
+            certificate; when set, the connection fails unless it matches
         """
         # TODO: use UDP audio
         threading.Thread.__init__(self)
@@ -172,6 +212,21 @@ class Mumble(threading.Thread):
         self.__opus_profile = PYMUMBLE_AUDIO_TYPE_OPUS_PROFILE
         self.stereo = stereo
         self.client_type = client_type
+        self.verify_mode = verify_mode
+        self.server_hostname = server_hostname
+        self.cafile = cafile
+        self.capath = capath
+        self.pinned_fingerprint = pinned_fingerprint
+        if verify_mode == ssl.CERT_NONE and not pinned_fingerprint:
+            self.Log.warning(
+                "TLS certificate verification is DISABLED (verify_mode=CERT_NONE): "
+                "the connection to %s:%s is encrypted but NOT authenticated and is "
+                "vulnerable to man-in-the-middle attacks. Pass verify_mode="
+                "ssl.CERT_REQUIRED (with cafile/server_hostname as needed) or set "
+                "pinned_fingerprint to authenticate the server.",
+                self.host,
+                self.port,
+            )
 
         if stereo:
             self.Log.debug("Working in STEREO mode.")
@@ -296,11 +351,25 @@ class Mumble(threading.Thread):
             self.connected = PYMUMBLE_CONN_STATE_FAILED
             return self.connected
 
-        # FIXME: Default verify_mode and server_hostname are not safe, as no
-        #        certificate checks are performed.
-        self.control_socket = _wrap_socket(std_sock, self.keyfile, self.certfile)
+        # verify_mode defaults to CERT_NONE for backward compatibility; callers
+        # that need an authenticated connection must pass verify_mode (and
+        # server_hostname when host is an IP address) or pinned_fingerprint.
+        hostname = self.server_hostname
+        if hostname is None and self.verify_mode != ssl.CERT_NONE:
+            hostname = self.host
+        self.control_socket = _wrap_socket(
+            std_sock,
+            self.keyfile,
+            self.certfile,
+            verify_mode=self.verify_mode,
+            server_hostname=hostname,
+            cafile=self.cafile,
+            capath=self.capath,
+        )
         try:
             self.control_socket.connect((self.host, self.port))
+            if self.pinned_fingerprint:
+                check_pinned_fingerprint(self.control_socket, self.pinned_fingerprint)
             self.control_socket.setblocking(False)
 
             # Perform the Mumble authentication
@@ -340,6 +409,33 @@ class Mumble(threading.Thread):
             authenticate.client_type = self.client_type
             self.Log.debug("sending: authenticate: %s", authenticate)
             self.send_message(PYMUMBLE_MSG_TYPES_AUTHENTICATE, authenticate)
+        except ssl.SSLCertVerificationError as e:
+            self.Log.error(
+                "TLS certificate verification failed for %s:%s: %s. "
+                "If the server uses a self-signed certificate, trust it via "
+                "cafile or pin it with pinned_fingerprint.",
+                self.host,
+                self.port,
+                e,
+            )
+            if self.control_socket is not None:
+                self.control_socket.close()
+                self.control_socket = None
+            self.connected = PYMUMBLE_CONN_STATE_FAILED
+            return self.connected
+        except ssl.SSLError as e:
+            self.Log.error(
+                "TLS error connecting to %s:%s: %s. If pinned_fingerprint is set, "
+                "the server certificate fingerprint did not match.",
+                self.host,
+                self.port,
+                e,
+            )
+            if self.control_socket is not None:
+                self.control_socket.close()
+                self.control_socket = None
+            self.connected = PYMUMBLE_CONN_STATE_FAILED
+            return self.connected
         except socket.error as e:
             logging.error("Failed to connect : ", exc_info=True)
             self.connected = PYMUMBLE_CONN_STATE_FAILED

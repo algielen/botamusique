@@ -8,6 +8,7 @@ import math
 import queue
 import re
 import signal
+import ssl
 import struct
 import subprocess as sp
 import sys
@@ -130,6 +131,46 @@ class MumbleBot:
         else:
             certificate = util.solve_filepath(self.config.get("server", "certificate"))
 
+        # TLS verification of the Mumble server certificate. Default is "off"
+        # (historic behavior), which logs a loud warning below; "on" validates
+        # the chain and hostname against the system store plus tls_ca_bundle;
+        # "pin" skips chain validation but requires the tls_pinned_fingerprint
+        # SHA-256 match, which suits self-signed servers.
+        tls_verify = self.config.get("server", "tls_verify", fallback="off").strip().lower()
+        if tls_verify not in ("off", "on", "pin"):
+            self.log.warning(
+                "Unknown tls_verify value %r in [server], falling back to \"off\".",
+                tls_verify,
+            )
+            tls_verify = "off"
+        if tls_verify == "on":
+            verify_mode = ssl.CERT_REQUIRED
+        else:
+            verify_mode = ssl.CERT_NONE
+        ca_bundle = self.config.get("server", "tls_ca_bundle", fallback="").strip()
+        tls_cafile = util.solve_filepath(ca_bundle) if ca_bundle else None
+        if tls_verify == "on" and ca_bundle and not tls_cafile:
+            self.log.warning("tls_ca_bundle %r could not be resolved; using the system trust store only.", ca_bundle)
+        tls_server_name = self.config.get("server", "tls_server_name", fallback="").strip() or None
+        pinned_fingerprint = self.config.get("server", "tls_pinned_fingerprint", fallback="").strip() or None
+        if tls_verify == "pin" and not pinned_fingerprint:
+            self.log.warning(
+                "tls_verify = pin but tls_pinned_fingerprint is empty; "
+                "falling back to \"off\"."
+            )
+            tls_verify = "off"
+            verify_mode = ssl.CERT_NONE
+            pinned_fingerprint = None
+        if tls_verify == "off":
+            self.log.warning(
+                "TLS certificate verification is DISABLED for the Mumble server "
+                "connection (tls_verify = off). The connection is encrypted but "
+                "NOT authenticated and is vulnerable to man-in-the-middle "
+                "attacks. Set tls_verify = on (optionally with tls_ca_bundle / "
+                "tls_server_name) or tls_verify = pin with tls_pinned_fingerprint "
+                "in the [server] section of configuration.ini."
+            )
+
         if args.tokens:
             tokens = args.tokens
         else:
@@ -155,6 +196,10 @@ class MumbleBot:
             stereo=self.stereo,
             debug=self.config.getboolean("debug", "mumble_connection"),
             certfile=certificate,
+            verify_mode=verify_mode,
+            server_hostname=tls_server_name,
+            cafile=tls_cafile,
+            pinned_fingerprint=pinned_fingerprint,
         )
         self.mumble.callbacks.set_callback(
             PYMUMBLE_CLBK_TEXTMESSAGERECEIVED, self.message_received
