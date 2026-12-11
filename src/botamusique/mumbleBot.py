@@ -744,7 +744,7 @@ class MumbleBot:
         if not item.is_ready():
             self.log.info("bot: current music isn't ready, start downloading.")
             self.async_download(item)
-            self.send_channel_msg(tr("download_in_progress", item=item.format_title()))
+            self.send_channel_msg(tr("download_in_progress", item=escape(item.format_title())))
 
     def _download(self, item: CachedItemWrapper) -> bool:
         ver = item.version
@@ -863,7 +863,7 @@ class MumbleBot:
                         self.last_ffmpeg_err = ""
 
                         self.send_channel_msg(
-                            tr("unable_play", item=current.format_title())
+                            tr("unable_play", item=escape(current.format_title()))
                         )
                         self.playlist.remove_by_id(current.id)
                         self.cache.free_and_delete(current.id)
@@ -905,7 +905,7 @@ class MumbleBot:
                             except OSError, UnsafePath:
                                 self.log.exception("bot: unable to open media safely")
                                 self.send_channel_msg(
-                                    tr("unable_play", item=current.format_title())
+                                    tr("unable_play", item=escape(current.format_title()))
                                 )
                                 self.playlist.remove_by_id(current.id)
                                 continue
