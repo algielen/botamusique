@@ -76,19 +76,19 @@ def relative_parts(name: str) -> list[str]:
 
 def _check(path):
     info = os.lstat(path)
-    if stat.S_ISLNK(info.st_mode) or _is_reparse(info):
+    if stat.S_ISLNK(info.st_mode) or is_reparse(info):
         raise UnsafePath('Links and reparse points are forbidden')
     return info
 
 
-def _is_reparse(info) -> bool:
+def is_reparse(info) -> bool:
     return bool(getattr(info, 'st_file_attributes', 0) & FILE_ATTRIBUTE_REPARSE_POINT)
 
 
 def is_safe_dir(info) -> bool:
     """True for a plain directory: not a link, not a reparse point."""
     return (stat.S_ISDIR(info.st_mode) and not stat.S_ISLNK(info.st_mode)
-            and not _is_reparse(info))
+            and not is_reparse(info))
 
 
 class _Pin:
@@ -216,7 +216,7 @@ class LocalFiles:
                     kernel.CloseHandle(handle)
                     raise
                 info = os.fstat(fd)
-                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or _is_reparse(info)):
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or is_reparse(info)):
                     raise UnsafePath('Only regular files with one hard link are allowed')
                 fileobj = os.fdopen(fd, 'wb' if create else 'rb')
                 fd = None
@@ -225,7 +225,7 @@ class LocalFiles:
             else:
                 fd = os.open(leaf, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=pin.fd)
                 info = os.fstat(fd)
-                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or _is_reparse(info)):
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or is_reparse(info)):
                     raise UnsafePath('Only regular files with one hard link are allowed')
                 fileobj = os.fdopen(fd, 'wb' if create else 'rb')
                 fd = None
@@ -253,7 +253,9 @@ class LocalFiles:
                 return [(entry, os.stat(entry, dir_fd=pin.fd, follow_symlinks=False))
                         for entry in os.listdir(pin.fd)]
             path = str(self.root.joinpath(*parts)) if parts else str(self.root)
-            return [(entry.name, entry.stat(follow_symlinks=False)) for entry in os.scandir(path)]
+            # DirEntry.stat() does not fill st_nlink on Windows; lstat does.
+            return [(entry.name, os.lstat(os.path.join(path, entry.name)))
+                    for entry in os.scandir(path)]
         finally:
             pin.release()
 
