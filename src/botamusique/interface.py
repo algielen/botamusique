@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 
+import ipaddress
 import json
 import logging
 import math
@@ -47,6 +48,26 @@ from botamusique.media.url_from_playlist import PlaylistURLItem
 from botamusique.mumbleBot import MumbleBot
 
 
+class _UploadTooLarge(Exception):
+    """Raised when a streamed upload exceeds max_upload_file_size."""
+
+
+class _CappedStream:
+    """Read wrapper that raises _UploadTooLarge past the byte cap."""
+
+    def __init__(self, stream, max_bytes):
+        self._stream = stream
+        self._max = max_bytes
+        self.written = 0
+
+    def read(self, n=-1):
+        chunk = self._stream.read(n)
+        self.written += len(chunk)
+        if self.written > self._max:
+            raise _UploadTooLarge()
+        return chunk
+
+
 class ReverseProxied(object):
     """Wrap the application in this middleware and configure the
     front-end server to add these headers, to let you quietly bind
@@ -63,27 +84,48 @@ class ReverseProxied(object):
         }
 
     :param app: the WSGI application
+    :param trusted_proxies: networks (CIDR strings) whose X-Script-Name /
+        X-Scheme / X-Real-IP headers are honored. Defaults to loopback only;
+        add the reverse proxy's address when it runs on another host.
     """
 
-    def __init__(self, app: Callable[..., Iterable[bytes]]) -> None:
+    def __init__(
+        self,
+        app: Callable[..., Iterable[bytes]],
+        trusted_proxies: Iterable[str] = ("127.0.0.0/8", "::1"),
+    ) -> None:
         self.app = app
+        self.trusted_networks = [
+            ipaddress.ip_network(net.strip(), strict=False)
+            for net in trusted_proxies
+            if net.strip()
+        ]
+
+    def _peer_is_trusted(self, environ: MutableMapping[str, Any]) -> bool:
+        remote = environ.get("REMOTE_ADDR", "")
+        try:
+            addr = ipaddress.ip_address(remote)
+        except ValueError:
+            return False
+        return any(addr in net for net in self.trusted_networks)
 
     def __call__(
         self, environ: MutableMapping[str, Any], start_response: Callable[..., Any]
     ) -> Iterable[bytes]:
-        script_name = environ.get("HTTP_X_SCRIPT_NAME", "")
-        if script_name:
-            environ["SCRIPT_NAME"] = script_name
-            path_info = environ["PATH_INFO"]
-            if path_info.startswith(script_name):
-                environ["PATH_INFO"] = path_info[len(script_name) :]
+        if self._peer_is_trusted(environ):
+            script_name = environ.get("HTTP_X_SCRIPT_NAME", "")
+            if script_name:
+                environ["SCRIPT_NAME"] = script_name
+                path_info = environ["PATH_INFO"]
+                if path_info.startswith(script_name):
+                    environ["PATH_INFO"] = path_info[len(script_name) :]
 
-        scheme = environ.get("HTTP_X_SCHEME", "")
-        if scheme:
-            environ["wsgi.url_scheme"] = scheme
-        real_ip = environ.get("HTTP_X_REAL_IP", "")
-        if real_ip:
-            environ["REMOTE_ADDR"] = real_ip
+            scheme = environ.get("HTTP_X_SCHEME", "")
+            if scheme:
+                environ["wsgi.url_scheme"] = scheme
+            real_ip = environ.get("HTTP_X_REAL_IP", "")
+            if real_ip:
+                environ["REMOTE_ADDR"] = real_ip
         return self.app(environ, start_response)
 
 
@@ -164,7 +206,12 @@ class WebInterface:
 
     def init_proxy(self) -> None:
         if self.bot.is_proxied:
-            self.app.wsgi_app = ReverseProxied(self.app.wsgi_app)
+            trusted = self.bot.config.get(
+                "webinterface", "trusted_proxies", fallback="127.0.0.0/8, ::1"
+            )
+            self.app.wsgi_app = ReverseProxied(
+                self.app.wsgi_app, trusted.split(",")
+            )
 
     def run(self, port: int, host: str) -> None:
         self.app.run(port=port, host=host)
@@ -877,8 +924,17 @@ class WebInterface:
                     if directory != "."
                     else uuid.uuid4().hex + extension
                 )
+                max_bytes = util.parse_file_size(
+                    self.bot.config.get(
+                        "webinterface", "max_upload_file_size", fallback="30M"
+                    )
+                )
+                if request.content_length and request.content_length > max_bytes:
+                    abort(413)
                 with store.open(relative, create=True) as output:
                     try:
+                        # Hard cap on the streamed bytes: Content-Length may lie.
+                        file.stream = _CappedStream(file.stream, max_bytes)
                         file.save(output)
                     except BaseException:
                         output.close()
@@ -913,6 +969,8 @@ class WebInterface:
                     raise
         except FileExistsError:
             return "File existed!", 409
+        except _UploadTooLarge:
+            return "File too large!", 413
         except UnsafePath:
             abort(403)
         except OSError:
