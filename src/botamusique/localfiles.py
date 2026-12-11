@@ -163,9 +163,8 @@ class LocalFiles:
 
     def _open_chain(self, parts, create=False):
         """Open and pin the directory chain root/parts (each verified to be a
-        plain directory). Returns (pin, leaf): on POSIX the parent dir fd and
-        the leaf component name; on Windows the pin holding the handles and the
-        full leaf path."""
+        plain directory). Returns the _Pin: on POSIX the dir fd of the last
+        component, on Windows the deny-write/delete handles for the chain."""
         pin = _Pin()
         if os.name == 'nt':
             kernel = _windows_api()
@@ -185,8 +184,7 @@ class LocalFiles:
                     info = _check(current)
                     if not stat.S_ISDIR(info.st_mode):
                         raise UnsafePath('Expected a directory')
-                leaf = str(self.root.joinpath(*parts)) if parts else str(self.root)
-                return pin, leaf
+                return pin
             except BaseException:
                 pin.release()
                 raise
@@ -204,7 +202,7 @@ class LocalFiles:
                     os.close(fd)
                     fd = new
                     pin.fd = fd
-                return pin, (parts[-1] if parts else None)
+                return pin
             except BaseException:
                 pin.release()
                 raise
@@ -213,18 +211,19 @@ class LocalFiles:
     def parent(self, name, create=False):
         """Pin parent directories; POSIX operations use no-follow directory FDs."""
         parts = relative_parts(name)
-        pin, leaf = self._open_chain(parts[:-1], create=create)
+        pin = self._open_chain(parts[:-1], create=create)
         try:
             if os.name == 'nt':
                 yield None, str(self.root.joinpath(*parts))
             else:
-                yield pin.fd, leaf
+                yield pin.fd, parts[-1]
         finally:
             pin.release()
 
     def open(self, name, create=False):
         parts = relative_parts(name)
-        pin, leaf = self._open_chain(parts[:-1], create=create)
+        pin = self._open_chain(parts[:-1], create=create)
+        leaf = parts[-1]
         fd = None
         try:
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL if create else os.O_RDONLY
@@ -277,7 +276,8 @@ class LocalFiles:
         with POSIX semantics), which removes exactly the opened inode.
         """
         parts = relative_parts(name)
-        pin, leaf = self._open_chain(parts[:-1])
+        pin = self._open_chain(parts[:-1])
+        leaf = parts[-1]
         try:
             if pin.fd is not None:
                 fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=pin.fd)
@@ -331,7 +331,7 @@ class LocalFiles:
     def scandir(self, name='.'):
         """List (entry_name, lstat_info) of one directory with the whole chain pinned."""
         parts = [] if name in ('.', '') else relative_parts(name)
-        pin, _ = self._open_chain(parts)
+        pin = self._open_chain(parts)
         try:
             if pin.fd is not None:
                 return [(entry, os.stat(entry, dir_fd=pin.fd, follow_symlinks=False))
@@ -353,7 +353,12 @@ class LocalFiles:
 
     def _walk(self, parts):
         rel = '/'.join(parts) if parts else '.'
-        entries = self.scandir(rel)
+        try:
+            entries = self.scandir(rel)
+        except (OSError, UnsafePath):
+            # The directory vanished or is no longer a plain directory (e.g.
+            # replaced by a link mid-walk): skip this subtree safely.
+            return
         yield rel, entries
         for entry, info in entries:
             if is_safe_dir(info):
@@ -362,7 +367,8 @@ class LocalFiles:
     def stat(self, name):
         """lstat of one entry with the parent chain pinned."""
         parts = relative_parts(name)
-        pin, leaf = self._open_chain(parts[:-1])
+        pin = self._open_chain(parts[:-1])
+        leaf = parts[-1]
         try:
             if pin.fd is not None:
                 return os.stat(leaf, dir_fd=pin.fd, follow_symlinks=False)

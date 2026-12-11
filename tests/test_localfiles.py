@@ -173,6 +173,7 @@ def test_walk_cannot_be_redirected_by_a_replaced_directory(tmp_path, monkeypatch
     (root / 'folder').mkdir(parents=True)
     outside = tmp_path / 'outside'
     outside.mkdir()
+    (outside / 'secret.mp3').write_bytes(b'secret')
     store = LocalFiles(root)
     original_listdir = os.listdir
 
@@ -185,10 +186,11 @@ def test_walk_cannot_be_redirected_by_a_replaced_directory(tmp_path, monkeypatch
 
     monkeypatch.setattr(os, 'listdir', racing_listdir)
     seen = [rel for rel, _ in store.walk()]
-    # The walk recursed into the original pinned 'folder', never the symlink.
-    assert 'folder' in seen
-    assert not any('escape' in rel for rel in seen)
-    assert not (outside / 'secret.mp3').exists() or (outside / 'secret.mp3').read_bytes() == b'secret'
+    # 'folder' was swapped for a symlink during the root listing; the anchored
+    # walk refuses to follow it (no-follow open/stat), so only the root is
+    # yielded and nothing from outside is enumerated.
+    assert seen == ['.']
+    assert (outside / 'secret.mp3').read_bytes() == b'secret'
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='POSIX directory descriptor semantics')
