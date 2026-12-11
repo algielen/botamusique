@@ -887,15 +887,30 @@ class WebInterface:
                 registry = json.loads(
                     self.bot.db.get("library", "folders", fallback="{}")
                 )
-                registry[label] = directory
-                self.bot.db.set("library", "folders", json.dumps(registry))
-                item = FileItem(relative, self.bot.music_folder)
-                item.title = (
-                    request.form.get("name", "").strip()[:256]
-                    or Path(original_name).stem
-                )
-                item.keywords = item.title + " " + item.artist
-                self.bot.music_db.insert_music(item.to_dict())
+                registered = label not in registry
+                try:
+                    if registered:
+                        registry[label] = directory
+                    self.bot.db.set("library", "folders", json.dumps(registry))
+                    item = FileItem(relative, self.bot.music_folder)
+                    item.title = (
+                        request.form.get("name", "").strip()[:256]
+                        or Path(original_name).stem
+                    )
+                    item.keywords = item.title + " " + item.artist
+                    self.bot.music_db.insert_music(item.to_dict())
+                except BaseException:
+                    # Post-save failure: remove the stored file so it is not
+                    # orphaned (and picked up by the next rescan), and roll
+                    # back a folder-label registration made above.
+                    try:
+                        store.delete(relative)
+                    except (OSError, UnsafePath):
+                        pass
+                    if registered:
+                        registry.pop(label, None)
+                        self.bot.db.set("library", "folders", json.dumps(registry))
+                    raise
         except FileExistsError:
             return "File existed!", 409
         except UnsafePath:
