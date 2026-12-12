@@ -106,7 +106,21 @@ Caveats:
 - **No `wslc compose`** yet — `wslc --help` has no `compose` subcommand, so multi-container orchestration still needs Docker Desktop or manual `wslc run` scripting.
 - Build log output interleaves both Dockerfile stages' lines under `[python-builder]` / `[stage-1]` prefixes — noisier than BuildKit's grouped output, but carries the same information.
 
-### Configuration
+### Code scanning (CodeQL)
+
+GitHub code scanning runs on PRs; the `CodeQL` PR check fails while any alert is open on the branch.
+
+- **Real alert**: fix it in code. Do not dismiss real findings.
+- **False positive**: GitHub-hosted code scanning does **not** process in-code `# codeql[...]` suppression comments (that needs the CodeQL CLI or the `advanced-security/dismiss-alerts` workflow action, which this repo does not have). Keep a canonical comment — on its own line directly above the flagged sink, bare form `# codeql[py/path-injection]` (trailing text or same-line placement is not honored) — for CLI runs, and dismiss the alert via API/UI with a justification:
+  ```bash
+  gh api -X PATCH "repos/algielen/botamusique/code-scanning/alerts/<n>" \
+    -f state=dismissed -f 'dismissed_reason=false positive' -f 'dismissed_comment=<why it is a FP>'
+  ```
+  Allowed reasons: `false positive`, `won't fix`, `used in tests`, `mitigated`; comment max 280 chars. Verify afterwards with `gh pr checks <pr>` — the `CodeQL` check should pass.
+- **Inspect an alert**: `gh api repos/algielen/botamusique/code-scanning/alerts/<n>` (rule, file, line, message); SARIF of a run: `gh api repos/algielen/botamusique/code-scanning/analyses/<id> -H "Accept: application/sarif+json"`.
+- **Local pre-check** instead of waiting for CI: the vibe-security plugin's Sunfire scans (`code-vulnerability-scanning` quick/depth) write reports under `.sunfire/runs/` (git-ignored). Run quick before a PR and depth after; local scans cannot confirm GitHub alert closure.
+
+## Configuration
 
 Copy `configuration.example.ini` to `configuration.ini` and edit it. Do **not** modify `configuration.default.ini` — it is the fallback for any option not set in `configuration.ini` and serves as the schema reference. The bot validates config keys against `configuration.default.ini` on startup and will refuse to start if unknown keys are found.
 
