@@ -61,4 +61,4 @@ jobs:
       - name: Dismiss alerts suppressed in code
         uses: advanced-security/dismiss-alerts@v2.0.3
         with:
-          sarif_file: '${{ runner.temp }}/codeql-results/${{ matrix.language }}.sarif'
+          sarif-file: '${{ runner.temp }}/codeql-results/${{ matrix.language }}.sarif'
