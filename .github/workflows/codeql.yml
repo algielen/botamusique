@@ -34,28 +34,28 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v3
+        uses: github/codeql-action/init@v4.39.6
         with:
           languages: ${{ matrix.language }}
 
       - name: Autobuild
-        uses: github/codeql-action/autobuild@v3
+        uses: github/codeql-action/autobuild@v4.39.6
 
       - name: Analyze
-        uses: github/codeql-action/analyze@v3
+        uses: github/codeql-action/analyze@v4.39.6
         with:
           category: '/language:${{ matrix.language }}'
           output: '${{ runner.temp }}/codeql-results'
 
       - name: Upload SARIF
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4.39.6
         with:
           sarif_file: '${{ runner.temp }}/codeql-results/${{ matrix.language }}.sarif'
 
       - name: Dismiss alerts suppressed in code
-        uses: advanced-security/dismiss-alerts@v1
+        uses: advanced-security/dismiss-alerts@v2.0.3
         with:
           sarif_file: '${{ runner.temp }}/codeql-results/${{ matrix.language }}.sarif'
