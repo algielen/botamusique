@@ -3,6 +3,7 @@
 
 import datetime
 import hashlib
+import hmac
 import html
 import io
 import json
@@ -10,6 +11,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import traceback
@@ -22,6 +24,7 @@ import requests
 import yt_dlp as youtube_dl
 
 from botamusique.database import SettingsDatabase
+from botamusique.localfiles import LocalFiles, UnsafePath, is_reparse
 
 YT_PKG_NAME = "yt-dlp"
 
@@ -372,19 +375,37 @@ def is_token_expired(user_dict: dict[str, Any], ttl_seconds: int) -> bool:
 
 
 def get_salted_password_hash(password: str) -> tuple[str, str]:
-    salt = os.urandom(10)
-    hashed = hashlib.pbkdf2_hmac("sha1", password.encode("utf-8"), salt, 100000)
+    salt = os.urandom(16)
+    hashed = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 600000)
 
     return hashed.hex(), salt.hex()
 
 
 def verify_password(password: str, salted_hash: str, salt: str) -> bool:
+    """Constant-time verify. Accepts the current PBKDF2-HMAC-SHA256/600k hashes
+    and legacy PBKDF2-HMAC-SHA1/100k hashes (rehashed on next login)."""
     hashed = hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), bytearray.fromhex(salt), 600000
+    )
+    if hmac.compare_digest(hashed.hex(), salted_hash):
+        return True
+    legacy = hashlib.pbkdf2_hmac(
         "sha1", password.encode("utf-8"), bytearray.fromhex(salt), 100000
     )
-    if hashed.hex() == salted_hash:
-        return True
-    return False
+    return hmac.compare_digest(legacy.hex(), salted_hash)
+
+
+def is_legacy_password_hash(password: str, salted_hash: str, salt: str) -> bool:
+    """True when the stored hash matches only the legacy SHA1/100k parameters."""
+    hashed = hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), bytearray.fromhex(salt), 600000
+    )
+    if hmac.compare_digest(hashed.hex(), salted_hash):
+        return False
+    legacy = hashlib.pbkdf2_hmac(
+        "sha1", password.encode("utf-8"), bytearray.fromhex(salt), 100000
+    )
+    return hmac.compare_digest(legacy.hex(), salted_hash)
 
 
 def get_supported_language() -> list[Any]:
@@ -502,17 +523,28 @@ class VolumeHelper:
         return (10 ** (dB / 20) - 10 ** (-35 / 20)) / (1 - 10 ** (-35 / 20))
 
 
+def _list_cache_files(path: str) -> list[tuple[float, int, str]]:
+    """All regular files under path as (mtime, size, relative_name), enumerated
+    through pinned directories so a swapped directory or junction cannot
+    redirect the listing."""
+    store = LocalFiles(path)
+    files = []
+    try:
+        for folder, entries in store.walk():
+            for name, info in entries:
+                if (stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode)
+                        and info.st_nlink == 1 and not is_reparse(info)):
+                    relative = name if folder == '.' else folder + '/' + name
+                    files.append((info.st_mtime, info.st_size, relative))
+    except FileNotFoundError:
+        return []
+    return files
+
+
 def get_size_folder(path: str) -> int:
     global log
 
-    folder_size = 0
-    for path, dirs, files in os.walk(path):
-        for file in files:
-            filename = os.path.join(path, file)
-            try:
-                folder_size += os.path.getsize(filename)
-            except FileNotFoundError, OSError:
-                continue
+    folder_size = sum(size for _mtime, size, _name in _list_cache_files(path))
     return int(folder_size / (1024 * 1024))
 
 
@@ -521,36 +553,28 @@ def clear_tmp_folder(path: str, size: int) -> None:
 
     if size == -1:
         return
-    elif size == 0:
-        for path, dirs, files in os.walk(path):
-            for file in files:
-                filename = os.path.join(path, file)
-                try:
-                    os.remove(filename)
-                except FileNotFoundError, OSError:
-                    continue
+    store = LocalFiles(path)
+    all_files = _list_cache_files(path)
+    if size == 0:
+        to_remove = all_files
     else:
-        if get_size_folder(path=path) > size:
-            all_files = ""
-            for path, dirs, files in os.walk(path):
-                all_files = [os.path.join(path, file) for file in files]
-                # exclude invalid symlinks (linux)
-                all_files = [file for file in all_files if os.path.exists(file)]
-                all_files.sort(key=lambda x: os.path.getmtime(x))
-            size_tp = 0
-            for idx, file in enumerate(all_files):
-                size_tp += os.path.getsize(file)
-                if int(size_tp / (1024 * 1024)) > size:
-                    log.info("Cleaning tmp folder")
-                    to_remove = all_files[:idx]
-                    print(to_remove)
-                    for f in to_remove:
-                        log.debug("Removing " + f)
-                        try:
-                            os.remove(os.path.join(path, f))
-                        except FileNotFoundError, OSError:
-                            continue
-                    return
+        if int(sum(f[1] for f in all_files) / (1024 * 1024)) <= size:
+            return
+        all_files.sort(key=lambda x: x[0])
+        size_tp = 0
+        to_remove = []
+        for idx, file in enumerate(all_files):
+            size_tp += file[1]
+            if int(size_tp / (1024 * 1024)) > size:
+                log.info("Cleaning tmp folder")
+                to_remove = all_files[:idx + 1]
+                break
+    for _mtime, _size, relative in to_remove:
+        log.debug("Removing " + relative)
+        try:
+            store.delete(relative)
+        except (FileNotFoundError, OSError, UnsafePath):
+            continue
 
 
 def check_extra_config(

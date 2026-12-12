@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 
+import ipaddress
 import json
 import logging
 import math
@@ -47,6 +48,26 @@ from botamusique.media.url_from_playlist import PlaylistURLItem
 from botamusique.mumbleBot import MumbleBot
 
 
+class _UploadTooLarge(Exception):
+    """Raised when a streamed upload exceeds max_upload_file_size."""
+
+
+class _CappedStream:
+    """Read wrapper that raises _UploadTooLarge past the byte cap."""
+
+    def __init__(self, stream, max_bytes):
+        self._stream = stream
+        self._max = max_bytes
+        self.written = 0
+
+    def read(self, n=-1):
+        chunk = self._stream.read(n)
+        self.written += len(chunk)
+        if self.written > self._max:
+            raise _UploadTooLarge()
+        return chunk
+
+
 class ReverseProxied(object):
     """Wrap the application in this middleware and configure the
     front-end server to add these headers, to let you quietly bind
@@ -63,27 +84,64 @@ class ReverseProxied(object):
         }
 
     :param app: the WSGI application
+    :param trusted_proxies: networks (CIDR strings) whose X-Script-Name /
+        X-Scheme / X-Real-IP headers are honored. Defaults to loopback only;
+        add the reverse proxy's address when it runs on another host.
     """
 
-    def __init__(self, app: Callable[..., Iterable[bytes]]) -> None:
+    def __init__(
+        self,
+        app: Callable[..., Iterable[bytes]],
+        trusted_proxies: Iterable[str] = ("127.0.0.0/8", "::1"),
+    ) -> None:
         self.app = app
+        self.trusted_networks = [
+            ipaddress.ip_network(net.strip(), strict=False)
+            for net in trusted_proxies
+            if net.strip()
+        ]
+        self._warned_peers: set[str] = set()
+
+    def _peer_is_trusted(self, environ: MutableMapping[str, Any]) -> bool:
+        remote = environ.get("REMOTE_ADDR", "")
+        try:
+            addr = ipaddress.ip_address(remote)
+        except ValueError:
+            return False
+        return any(addr in net for net in self.trusted_networks)
 
     def __call__(
         self, environ: MutableMapping[str, Any], start_response: Callable[..., Any]
     ) -> Iterable[bytes]:
-        script_name = environ.get("HTTP_X_SCRIPT_NAME", "")
-        if script_name:
-            environ["SCRIPT_NAME"] = script_name
-            path_info = environ["PATH_INFO"]
-            if path_info.startswith(script_name):
-                environ["PATH_INFO"] = path_info[len(script_name) :]
+        if self._peer_is_trusted(environ):
+            script_name = environ.get("HTTP_X_SCRIPT_NAME", "")
+            if script_name:
+                environ["SCRIPT_NAME"] = script_name
+                path_info = environ["PATH_INFO"]
+                if path_info.startswith(script_name):
+                    environ["PATH_INFO"] = path_info[len(script_name) :]
 
-        scheme = environ.get("HTTP_X_SCHEME", "")
-        if scheme:
-            environ["wsgi.url_scheme"] = scheme
-        real_ip = environ.get("HTTP_X_REAL_IP", "")
-        if real_ip:
-            environ["REMOTE_ADDR"] = real_ip
+            scheme = environ.get("HTTP_X_SCHEME", "")
+            if scheme:
+                environ["wsgi.url_scheme"] = scheme
+            real_ip = environ.get("HTTP_X_REAL_IP", "")
+            if real_ip:
+                environ["REMOTE_ADDR"] = real_ip
+        elif any(
+            environ.get(h)
+            for h in ("HTTP_X_SCRIPT_NAME", "HTTP_X_SCHEME", "HTTP_X_REAL_IP")
+        ):
+            # Warn once per peer so existing reverse-proxy users see why their
+            # prefix/scheme/client-IP stopped applying after the upgrade.
+            remote = environ.get("REMOTE_ADDR", "")
+            if remote not in self._warned_peers:
+                self._warned_peers.add(remote)
+                log.warning(
+                    "web: ignoring X-Script-Name/X-Scheme/X-Real-IP from untrusted peer %s. "
+                    "If this is your reverse proxy, add its address/CIDR to "
+                    "'trusted_proxies' in the [webinterface] section of configuration.ini.",
+                    remote,
+                )
         return self.app(environ, start_response)
 
 
@@ -164,7 +222,12 @@ class WebInterface:
 
     def init_proxy(self) -> None:
         if self.bot.is_proxied:
-            self.app.wsgi_app = ReverseProxied(self.app.wsgi_app)
+            trusted = self.bot.config.get(
+                "webinterface", "trusted_proxies", fallback="127.0.0.0/8, ::1"
+            )
+            self.app.wsgi_app = ReverseProxied(
+                self.app.wsgi_app, trusted.split(",")
+            )
 
     def run(self, port: int, host: str) -> None:
         self.app.run(port=port, host=host)
@@ -877,8 +940,17 @@ class WebInterface:
                     if directory != "."
                     else uuid.uuid4().hex + extension
                 )
+                max_bytes = util.parse_file_size(
+                    self.bot.config.get(
+                        "webinterface", "max_upload_file_size", fallback="30M"
+                    )
+                )
+                if request.content_length and request.content_length > max_bytes:
+                    abort(413)
                 with store.open(relative, create=True) as output:
                     try:
+                        # Hard cap on the streamed bytes: Content-Length may lie.
+                        file.stream = _CappedStream(file.stream, max_bytes)
                         file.save(output)
                     except BaseException:
                         output.close()
@@ -887,17 +959,34 @@ class WebInterface:
                 registry = json.loads(
                     self.bot.db.get("library", "folders", fallback="{}")
                 )
-                registry[label] = directory
-                self.bot.db.set("library", "folders", json.dumps(registry))
-                item = FileItem(relative, self.bot.music_folder)
-                item.title = (
-                    request.form.get("name", "").strip()[:256]
-                    or Path(original_name).stem
-                )
-                item.keywords = item.title + " " + item.artist
-                self.bot.music_db.insert_music(item.to_dict())
+                registered = label not in registry
+                try:
+                    if registered:
+                        registry[label] = directory
+                    self.bot.db.set("library", "folders", json.dumps(registry))
+                    item = FileItem(relative, self.bot.music_folder)
+                    item.title = (
+                        request.form.get("name", "").strip()[:256]
+                        or Path(original_name).stem
+                    )
+                    item.keywords = item.title + " " + item.artist
+                    self.bot.music_db.insert_music(item.to_dict())
+                except BaseException:
+                    # Post-save failure: remove the stored file so it is not
+                    # orphaned (and picked up by the next rescan), and roll
+                    # back a folder-label registration made above.
+                    try:
+                        store.delete(relative)
+                    except (OSError, UnsafePath):
+                        pass
+                    if registered:
+                        registry.pop(label, None)
+                        self.bot.db.set("library", "folders", json.dumps(registry))
+                    raise
         except FileExistsError:
             return "File existed!", 409
+        except _UploadTooLarge:
+            return "File too large!", 413
         except UnsafePath:
             abort(403)
         except OSError:

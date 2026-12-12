@@ -88,7 +88,7 @@ class URLItem(BaseItem):
 
             # Check if this url is banned
             if self.settings_db.has_option('url_ban', self.url):
-                raise ValidationFailedError(tr('url_ban', url=self.url))
+                raise ValidationFailedError(tr('url_ban', url=escape(self.url)))
 
             # avoid multiple process validating in the meantime
             info = self._get_info_from_url()
@@ -103,7 +103,7 @@ class URLItem(BaseItem):
                     self.duration > max_duration:
                 log.info(
                     "url: " + self.url + " has a duration of " + str(self.duration / 60) + " min -- too long")
-                raise ValidationFailedError(tr('too_long', song=self.format_title(),
+                raise ValidationFailedError(tr('too_long', song=escape(self.format_title()),
                                                duration=format_time(self.duration),
                                                max_duration=format_time(max_duration)))
             else:
@@ -157,8 +157,8 @@ class URLItem(BaseItem):
             self.ready = 'failed'
             self.log.error("url: error while fetching info from the URL")
             if last_error and self._is_drm_error(last_error):
-                raise ValidationFailedError(tr('drm_protected', item=self.format_title()))
-            raise ValidationFailedError(tr('unable_download', item=self.format_title()))
+                raise ValidationFailedError(tr('drm_protected', item=escape(self.format_title())))
+            raise ValidationFailedError(tr('unable_download', item=escape(self.format_title())))
 
     @staticmethod
     def _is_drm_error(error: Exception) -> bool:

@@ -3,11 +3,9 @@
 import datetime
 import json
 import logging
-import os
 import re
 import secrets
 from html import escape
-from pathlib import Path
 from typing import Any
 
 import regex
@@ -18,7 +16,7 @@ from botamusique import media, util
 from botamusique.constants import commands
 from botamusique.constants import tr_cli as tr
 from botamusique.database import Condition, MusicDatabase, SettingsDatabase
-from botamusique.localfiles import LocalFiles
+from botamusique.localfiles import LocalFiles, UnsafePath, is_safe_dir
 from botamusique.media.cache import CachedItemWrapper
 from botamusique.media.url_from_playlist import get_playlist_info
 from botamusique.mumbleBot import MumbleBot
@@ -570,7 +568,7 @@ def cmd_play_file_match(
         except _RegexTimeout:
             bot.send_msg(tr("pattern_timeout"), text)
         except re.error as e:
-            msg = tr("wrong_pattern", error=str(e))
+            msg = tr("wrong_pattern", error=escape(str(e)))
             bot.send_msg(msg, text)
     else:
         bot.send_msg(tr("bad_parameter", command=command), text)
@@ -1096,7 +1094,7 @@ def cmd_remove(
 
         if index == bot.playlist.current_index:
             removed = bot.playlist[index]
-            bot.send_msg(tr("removing_item", item=removed.format_title()), text)
+            bot.send_msg(tr("removing_item", item=escape(removed.format_title())), text)
             log.info("cmd: delete from playlist: " + removed.format_debug_string())
 
             bot.playlist.remove(index)
@@ -1161,20 +1159,15 @@ def _collapse_single_subdir(local: LocalFiles, name: str) -> str:
     current = name
     while True:
         try:
-            entries = list(os.scandir(local.path(current)))
-        except OSError:
+            entries = local.scandir(current)
+        except (OSError, UnsafePath):
             return current
         if len(entries) != 1:
             return current
-        child = entries[0]
-        if not child.is_dir(follow_symlinks=False):
+        child, info = entries[0]
+        if not is_safe_dir(info):
             return current
-        try:
-            if not local._safe_dir(Path(local.path(current)) / child.name):
-                return current
-        except OSError, ValueError:
-            return current
-        current = f"{current}/{child.name}"
+        current = f"{current}/{child}"
 
 
 def _list_dir_entries(bot: MumbleBot) -> list[tuple[str, str]]:
@@ -1496,8 +1489,8 @@ def cmd_add_tag(
             bot.send_msg(
                 tr(
                     "added_tags",
-                    tags=", ".join(tags),
-                    song=bot.playlist[int(index) - 1].format_title(),
+                    tags=", ".join(escape(t) for t in tags),
+                    song=escape(bot.playlist[int(index) - 1].format_title()),
                 ),
                 text,
             )
@@ -1544,8 +1537,8 @@ def cmd_remove_tag(
                 bot.send_msg(
                     tr(
                         "removed_tags",
-                        tags=", ".join(tags),
-                        song=bot.playlist[int(index) - 1].format_title(),
+                        tags=", ".join(escape(t) for t in tags),
+                        song=escape(bot.playlist[int(index) - 1].format_title()),
                     ),
                     text,
                 )
@@ -1557,7 +1550,7 @@ def cmd_remove_tag(
                 )
                 bot.send_msg(
                     tr(
-                        "cleared_tags", song=bot.playlist[int(index) - 1].format_title()
+                        "cleared_tags", song=escape(bot.playlist[int(index) - 1].format_title())
                     ),
                     text,
                 )

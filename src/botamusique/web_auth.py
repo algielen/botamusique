@@ -2,6 +2,7 @@ import json
 import logging
 from functools import wraps
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 from flask import Response, abort, g, render_template, request, session
 from markupsafe import escape
@@ -54,6 +55,14 @@ class WebAuthenticator:
                     password, user_dict["password"], user_dict["salt"]
                 )
             ):
+                # Transparently upgrade legacy PBKDF2-SHA1/100k hashes.
+                if util.is_legacy_password_hash(
+                    password, user_dict["password"], user_dict["salt"]
+                ):
+                    user_dict["password"], user_dict["salt"] = (
+                        util.get_salted_password_hash(password)
+                    )
+                    bot.db.set("user", username, json.dumps(user_dict))
                 return True
 
         return False
@@ -102,10 +111,18 @@ class WebAuthenticator:
                     return self.authenticate()
             else:
                 return self.authenticate()
+        if auth_method not in ("none", "password", "token"):
+            # Unknown auth_method: fail closed instead of allowing the request.
+            log.error(
+                "web: unknown webinterface auth_method %r; rejecting request.",
+                auth_method,
+            )
+            abort(403)
+
         if auth_method == "token":
             ttl = bot.config.getint("webinterface", "token_ttl", fallback=604800)
 
-            if "user" in session and "token" not in request.args:
+            if "user" in session and "token" not in request.args and "token" not in request.form:
                 # Resume an existing browser session, but only while it still
                 # matches the user's current token hash and that token is
                 # within its TTL. Matching the hash ensures a regenerated or
@@ -124,10 +141,20 @@ class WebAuthenticator:
                 session.pop("user", None)
                 session.pop("token", None)
 
-            elif "token" in request.args:
-                token = request.args["token"]
-                token_hash = util.hash_token(token)
-                token_user = bot.db.get("web_token", token_hash, fallback=None)
+            else:
+                # Accept the token from the URL query (API links), a POST form
+                # field, or an Authorization: Bearer header; the web UI uses the
+                # POST form so the token does not end up in URLs and logs.
+                token = (
+                    request.args.get("token")
+                    or request.form.get("token")
+                    or (request.authorization.token if request.authorization and request.authorization.type == "bearer" else None)
+                )
+                if token:
+                    token_hash = util.hash_token(token)
+                    token_user = bot.db.get("web_token", token_hash, fallback=None)
+                else:
+                    token_user = None
                 if token_user is not None:
                     user_info = bot.db.get("user", token_user, fallback=None)
                     user_dict = json.loads(user_info) if user_info else {}
@@ -152,6 +179,15 @@ class WebAuthenticator:
                 # A token was supplied but is invalid or expired: count it as a
                 # bad attempt and ban the IP after too many. Requests that carry
                 # no token at all simply get the "need token" page below.
+                if not token:
+                    return render_template(
+                        "need_token.template.html",
+                        name=escape(bot.config.get("bot", "username")),
+                        command=escape(
+                            f"{bot.config.get('commands', 'command_symbol')[0]}"
+                            f"{bot.config.get('commands', 'requests_webinterface_access')}"
+                        ),
+                    )
                 if remote_addr in self.bad_access_count:
                     self.bad_access_count[remote_addr] += 1
                     log.info(
@@ -184,6 +220,21 @@ class WebAuthenticator:
             rejected = self.check_request()
             if rejected is not None:
                 return rejected
+            # CSRF: browsers attach cookies (and cached Basic credentials) to
+            # cross-site requests automatically, so state-changing requests
+            # must be same-origin. Browsers send Origin (or Referer) on
+            # cross-site POSTs; non-browser API clients without either are
+            # unaffected.
+            if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+                origin = request.headers.get("Origin") or request.headers.get("Referer")
+                if origin:
+                    parsed = urlparse(origin)
+                    if parsed.netloc and parsed.netloc != request.host:
+                        log.warning(
+                            "web: rejected cross-origin %s to %s from %s (Origin: %s)",
+                            request.method, request.path, request.remote_addr, origin,
+                        )
+                        abort(403)
             return f(*args, **kwargs)
 
         return decorated

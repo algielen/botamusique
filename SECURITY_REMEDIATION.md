@@ -1,110 +1,107 @@
 # Code scanning follow-up
 
-Review of the 12 open GitHub CodeQL alerts on 2026-10-29.
-Alert links: https://github.com/algielen/botamusique/security/code-scanning
+Review of the 12 open GitHub CodeQL alerts on 2026-10-29, plus the follow-up
+items below. Alert links: https://github.com/algielen/botamusique/security/code-scanning
 
-Status reviewed against the current implementation; tests and GitHub alert status
-were not rechecked during this review. A new CodeQL run is needed to confirm
-whether any alerts have closed.
+A local Sunfire quick scan (2026-12-11, `.sunfire/runs/20261211-200711-3bae1d`)
+confirmed the open items before the fixes and re-confirmed closure after them:
+1 high (TLS `CERT_NONE`), 3 medium (unanchored enumeration, Windows subprocess
+pathname reopen, pathname tmp cleanup), 3 low (delete TOCTOU, upload cleanup
+gap, PBKDF2-SHA1/100k), 0 critical.
 
-## Implemented measures
+## Closed (verified in code and tests)
 
-- Alerts #1–#3: default both Docker workflows to `contents: read`. Existing
-  job-specific publishing permissions remain in place.
-- Alerts #11–#12: render tag labels and upload filenames with `textContent`.
-  Other plain-text fields, including library metadata, playlist titles, and
-  upload error responses, use the same fix. Tags are read back as text so that
-  characters such as `&` and `<` survive editing and filtering unchanged.
-- Alert #10: explicitly require TLS 1.2 or newer for Mumble control connections.
-  This makes the existing Python default an enforced application policy.
+- Alerts #1–#3: default both Docker workflows to `contents: read`.
+- Alerts #11–#12 and the additional HTML follow-up: all web text fields use
+  `textContent`; playlist links are built with DOM APIs guarded to `http(s):`;
+  the API sends plain URLs, never HTML strings. CodeQL reports no alerts.
+- Chat markup injection: all send paths escape via `html.escape`.
+- Web/API input validation: bad indexes/floats/ranges/actions return 400;
+  `add_url`/`add_radio` accept http(s) only.
+- Alert #10 (protocol): TLS 1.2 minimum enforced explicitly with a
+  regression test (`tests/test_tls.py`).
+- TLS certificate verification: opt-in implemented (see below).
+- Unanchored directory enumeration: `LocalFiles.walk()`/`scandir()` pin the
+  directory chain (POSIX no-follow dir FDs, Windows deny-write/delete
+  handles); `folders()`, the library scan and `!list`/`!listdir` enumerate
+  through it.
+- Pathname-based tmp cleanup: `clear_tmp_folder` enumerates via the pinned
+  walk and deletes via the secured delete path.
+- Delete TOCTOU: POSIX open+fstat+unlinkat with post-unlink replacement
+  detection; Windows delete-by-handle (`FILE_DISPOSITION_INFO_EX` with
+  `DELETE|POSIX_SEMANTICS`).
+- Windows subprocess pathname reopen: `open()` returns a `PinnedFile` on
+  Windows that keeps ancestor pins until close; the bot holds the input open
+  for the whole ffmpeg playback.
+- Upload failure cleanup: post-save failures delete the stored file and roll
+  back the folder-label registration.
 
-## File paths: alerts #4–#9
+## TLS: certificate verification (alert #10 follow-up)
 
-Several safeguards are implemented, but the path protections are incomplete and
-closure of the alerts remains unconfirmed.
+The control connection is always encrypted with TLS 1.2 or newer, but the
+default remains `verify_mode=CERT_NONE` (historic behavior, non-breaking).
+A loud warning is logged at startup whenever verification is off.
 
-- Uploads use generated storage names. Original filenames and optional `name`
-  values are display metadata. Existing regular files remain supported.
-- Existing folder labels resolve through server-owned enumeration. New labels
-  map to generated directories; typed paths cannot create arbitrary directories.
-- Local file validation rejects symlinks, junctions/reparse points, hard links,
-  absolute paths, traversal, alternate data streams, and ambiguous trailing
-  spaces/dots. Secured file opens are used for metadata, local playback and
-  downloads/ZIPs, but scanning and deletion have the limitations below.
-- On POSIX, directory descriptors and `O_NOFOLLOW` are used; subprocesses inherit
-  the secured file descriptor. On Windows, reparse points are opened without
-  following them and handles deny delete sharing; ancestor pinning during Windows
-  subprocess use remains uncertain.
-- Uploads are created exclusively and failures during saving are cleaned up.
-  Uploads and rescans are serialized so partially uploaded files are not indexed.
-  Empty folders are kept instead of deleting directories selected by a request.
-- Cached-download playback and web downloads use secured opens under the cache
-  root. Downloads and ZIPs stream secured file objects instead of reopening paths.
-- Reject invalid bulk-delete inputs before changing files or library state.
+Opt-in verification is available through new `[server]` options:
 
-Existing tests cover traversal/drive/UNC inputs, junctions and symlinks (including
-links within the root), hard links, collisions, partial uploads, independent display
-names, invalid database paths, normal download/ZIP/delete operations, subprocess
-file access, and a POSIX parent-directory replacement race. They do not establish
-Windows inherited-descriptor access or concurrent upload/rescan behavior; optional
-upload `name` handling also lacks coverage.
+- `tls_verify = on`: verify the server certificate chain against the system
+  trust store plus `tls_ca_bundle` (if set), and check the hostname
+  (`tls_server_name` overrides the verified name, e.g. when `host` is an IP).
+- `tls_verify = pin`: skip chain validation but require the SHA-256
+  fingerprint in `tls_pinned_fingerprint` to match the peer certificate
+  (self-signed servers). The connection fails closed on mismatch.
+- `tls_verify = off`: previous behavior, with the startup warning.
 
-Remaining work:
+pymumble's `Mumble()` exposes the same knobs (`verify_mode`,
+`server_hostname`, `cafile`, `capath`, `pinned_fingerprint`) with unchanged
+defaults for library backward compatibility. Tests cover trusted,
+self-signed, expired and wrong-host certificates plus pin accept/reject
+against real TLS handshakes (`tests/test_tls.py`, `cryptography` dev dep).
 
-- Validate database-loaded cache IDs and bound download output paths, cleanup
-  globs, thumbnail reads, and general cache cleanup to the cache root. Current
-  pathname-based cleanup is vulnerable to replacement races and Windows junctions.
-- Anchor directory enumeration and scanning to secured directories. Current
-  pathname-based enumeration can race with directory replacement.
-- Address the race between validating a deletion target and unlinking it; bulk
-  prevalidation does not make subsequent deletions atomic.
-- Verify Windows ancestor protection throughout subprocess use: parent handles
-  are released before the subprocess reopens the file by pathname.
-- Clean up uploads and folder mappings on failures after saving, including close,
-  metadata extraction, and database insertion failures.
+## Depth-scan follow-ups (2026-12-11, run 20261211-203418-94f01d) — fixed
 
-Compatibility: local play/list searches now use library titles. Existing regular
-files keep their filenames and IDs; absolute-path and linked entries are rejected.
-Keep both the music database and settings database when backing up app-managed
-uploads, since they hold display titles and folder-label mappings.
+- Residual chat markup injection through unescaped `tr()` interpolations
+  (format_title/url/tags/regex errors, PlaylistURLItem.format_song_string):
+  all escaped at the call sites; regression test in tests/test_constants.py.
+- Web auth: unknown `auth_method` failed open — now fails closed (403) plus a
+  startup warning. Token accepted via POST form / Bearer header; the token page
+  uses POST. CSRF: cross-origin state-changing requests rejected.
+  Proxy headers only honored from `trusted_proxies` (default loopback).
+  Uploads enforce `max_upload_file_size` (413). Passwords: PBKDF2-SHA256/600k
+  with legacy verify + rehash on login.
+- Radio `icy-metaint` unbounded read capped; pymumble debug logs no longer
+  contain the password/tokens; `.dockerignore` excludes secrets and local
+  data from the image build context (Docker build verified).
 
-## TLS: alert #10
+## Known residual risks (accepted)
 
-The alert is from the current base commit and flags TLS 1.0/1.1 as allowed by
-`ssl.create_default_context()`. The local Python 3.14 default minimum is already
-TLS 1.2. The implementation makes that minimum explicit and has a regression test.
-Re-run CodeQL to confirm that it recognizes the policy. Servers supporting only
-TLS 1.0/1.1 cannot connect.
-
-Certificate verification is a separate concern: the connection currently defaults
-to `CERT_NONE` and does not supply a hostname. Plan configurable CA/hostname
-verification or certificate pinning, with a documented migration for self-signed
-Mumble servers. Test trusted, self-signed, expired, and wrong-host certificates,
-as well as client-certificate authentication, before changing the default.
-
-## Additional HTML follow-up
-
-Playlist artist and path fields still use `innerHTML`, and the API supplies HTML
-strings for URLs. Local artist metadata and paths also reach these sinks, leaving
-XSS exposure beyond the two reported alerts. The playlist attribution branch is
-currently unreachable because the `URLItem` check precedes its subclass check;
-its interpolated title and URL would also need safe handling if made reachable.
-Replace those HTML strings with separate text and URL fields, then build links
-with DOM methods and permit only intended URL schemes (e.g. HTTP/HTTPS).
-Test malicious artist names and paths, playlist titles, quote-containing URLs, and
-`javascript:` URLs while preserving normal clickable links. Cover playlist
-attribution and tag editing/filtering as well. Existing text-rendering tests do
-not cover these playlist and URL cases. Treat this as high priority alongside the
-path fixes.
+- SSRF (CWE-918, by design): the bot fetches user-supplied URLs/radio streams
+  via yt-dlp/ffmpeg/requests; only http(s) URLs are accepted, but there is no
+  private-address allowlist because self-hosted streams are a core use case.
+  Trusted Mumble users are the threat boundary here.
+- On POSIX, a leaf renamed over between the delete-open and the unlinkat can
+  still be unlinked instead of the validated inode; the post-unlink fstat now
+  detects this and raises instead of failing silently. Closing it fully needs
+  a delete-by-inode primitive Linux does not offer.
+- Local filesystem races in general require write access to the music/tmp
+  folders; the bot runs as a single trusted user against those folders.
+- Admin checks (`is_admin`) match the Mumble display name, which is unique among
+  connected users but not cryptographically bound to a registered account;
+  `web_access_requires_registration` mitigates the web side.
+- `delete_allowed` defaults to True (existing product behavior): library
+  deletion from chat is available to all channel users when enabled.
+- Token-in-URL (`?token=`) remains supported for API links; the web UI uses
+  POST. Tokens are stored hashed and expire per `token_ttl`.
 
 ## Validation
 
-Suggested validation; these commands were not run during the current review:
-
-- `node --check src/botamusique/static/js/main.mjs`
-- `node --test tests/test_web_text.mjs` (literal-text rendering and tag filtering)
-- `.venv/Scripts/python.exe -m pytest tests/ -q --basetemp=tmp/pytest-security-review`
-- Linux-specific helper tests: `python3 -m pytest --noconftest tests/test_localfiles.py`
-  with `src` on `PYTHONPATH`
-- Re-run GitHub CodeQL after publishing the branch; local tests cannot confirm
+- `uv run pytest tests/ -q` — full suite (266 passed, 4 platform-skipped on
+  Windows at the time of writing).
+- `node --test tests/test_web_text.mjs` — literal-text rendering and tag
+  filtering.
+- `uv run ruff check src tests` — no new findings introduced (the tree has
+  pre-existing lint debt).
+- Local Sunfire scans: quick before the fixes, depth after; reports under
+  `.sunfire/runs/` (git-ignored).
+- Re-run GitHub CodeQL after publishing the branch; local scans cannot confirm
   GitHub alert closure.

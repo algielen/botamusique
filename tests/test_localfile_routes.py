@@ -229,3 +229,18 @@ def test_library_rejects_unknown_action(post_web):
     client, bot = post_web
     response = client.post('/library', data={'action': 'drop'})
     assert response.status_code == 400
+
+
+def test_upload_db_failure_removes_file_and_rolls_back_folder_label(local_web, monkeypatch):
+    client, bot, rows, settings = local_web
+
+    def fail_insert(music_dict):
+        raise OSError('database is locked')
+
+    monkeypatch.setattr(bot.music_db, 'insert_music', fail_insert)
+    assert upload(client).status_code == 403
+    # No orphaned file left behind for the next rescan, no DB row, no label.
+    assert rows == []
+    assert json.loads(settings[('library', 'folders')]) == {}
+    root = LocalFiles(bot.music_folder).root
+    assert not [f for f in root.rglob('*') if f.is_file()]  # only empty dirs may remain

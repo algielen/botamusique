@@ -1,5 +1,6 @@
 import hashlib
 import logging
+from html import escape
 import threading
 from configparser import ConfigParser
 from typing import Any
@@ -110,11 +111,11 @@ class PlaylistURLItem(URLItem):
 
     def format_song_string(self, user: str) -> str:
         return tr("url_from_playlist_item",
-                  title=self.title,
-                  url=self.url,
-                  playlist_url=self.playlist_url,
-                  playlist=self.playlist_title,
-                  user=user)
+                  title=escape(self.title) if self.title else "??",
+                  url=escape(self.url, quote=True),
+                  playlist_url=escape(self.playlist_url, quote=True),
+                  playlist=escape(self.playlist_title),
+                  user=escape(user))
 
     def format_current_playing(self, user: str) -> str:
         display = tr("now_playing", item=self.format_song_string(user))
