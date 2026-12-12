@@ -253,6 +253,10 @@ class LocalFiles:
                 # reopens the media path by name for the whole playback.
                 return PinnedFile(fileobj, pin)
             else:
+                # leaf is validated by relative_parts (no absolute/traversal/link
+                # components) and opened relative to the pinned dir FD with
+                # O_NOFOLLOW, so it cannot escape the root.
+                # codeql[py/path-injection]
                 fd = os.open(leaf, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=pin.fd)
                 info = os.fstat(fd)
                 if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or is_reparse(info)):
@@ -280,6 +284,8 @@ class LocalFiles:
         leaf = parts[-1]
         try:
             if pin.fd is not None:
+                # leaf sanitized by relative_parts, opened via pinned dir FD with O_NOFOLLOW
+                # codeql[py/path-injection]
                 fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=pin.fd)
                 try:
                     info = os.fstat(fd)
