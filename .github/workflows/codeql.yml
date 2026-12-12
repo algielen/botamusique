@@ -54,11 +54,14 @@ jobs:
           upload: never
 
       - name: Upload SARIF
+        id: upload
         uses: github/codeql-action/upload-sarif@v4.39.6
         with:
           sarif_file: '${{ runner.temp }}/codeql-results/${{ matrix.language }}.sarif'
+          wait-for-processing: true
 
       - name: Dismiss alerts suppressed in code
         uses: advanced-security/dismiss-alerts@v2.0.3
         with:
+          sarif-id: ${{ steps.upload.outputs.sarif-id }}
           sarif-file: '${{ runner.temp }}/codeql-results/${{ matrix.language }}.sarif'
