@@ -1,0 +1,61 @@
+# Advanced CodeQL setup: analyzes on PRs/pushes to master and processes
+# in-code `# codeql[...]` suppression comments via dismiss-alerts, so false
+# positives close automatically when the comment is present.
+#
+# NOTE: disable "Default setup" in Settings -> Code scanning, otherwise both
+# this workflow and the default setup run.
+name: CodeQL
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  schedule:
+    - cron: '23 4 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: actions
+          - language: javascript-typescript
+          - language: python
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: ${{ matrix.language }}
+
+      - name: Autobuild
+        uses: github/codeql-action/autobuild@v3
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: '/language:${{ matrix.language }}'
+          output: '${{ runner.temp }}/codeql-results'
+
+      - name: Upload SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: '${{ runner.temp }}/codeql-results/${{ matrix.language }}.sarif'
+
+      - name: Dismiss alerts suppressed in code
+        uses: advanced-security/dismiss-alerts@v1
+        with:
+          sarif_file: '${{ runner.temp }}/codeql-results/${{ matrix.language }}.sarif'
