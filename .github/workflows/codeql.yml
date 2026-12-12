@@ -1,0 +1,72 @@
+# Advanced CodeQL setup: analyzes on PRs/pushes to master and processes
+# in-code `# codeql[...]` suppression comments via dismiss-alerts, so false
+# positives close automatically when the comment is present.
+#
+# NOTE: disable "Default setup" in Settings -> Code scanning, otherwise both
+# this workflow and the default setup run.
+name: CodeQL
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  schedule:
+    - cron: '23 4 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: actions
+          - language: javascript-typescript
+          - language: python
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4.39.6
+        with:
+          languages: ${{ matrix.language }}
+
+      - name: Autobuild
+        uses: github/codeql-action/autobuild@v4.39.6
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@v4.39.6
+        with:
+          category: '/language:${{ matrix.language }}'
+          output: '${{ runner.temp }}/codeql-results'
+          # upload manually via upload-sarif below: analyze defaults to
+          # upload:always, which would collide with the upload-sarif category
+          upload: never
+
+      # the SARIF filename is not always '<language>.sarif' (e.g. the
+      # javascript-typescript job writes javascript.sarif), so point both
+      # steps at the whole output directory
+      - name: Upload SARIF
+        id: upload
+        uses: github/codeql-action/upload-sarif@v4.39.6
+        with:
+          sarif_file: '${{ runner.temp }}/codeql-results'
+          wait-for-processing: true
+
+      - name: Dismiss alerts suppressed in code
+        uses: advanced-security/dismiss-alerts@v2.0.3
+        with:
+          sarif-id: ${{ steps.upload.outputs.sarif-id }}
+          sarif-file: '${{ runner.temp }}/codeql-results'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
