@@ -37,15 +37,15 @@ jobs:
         uses: actions/checkout@v7.0.1
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v4.39.6
+        uses: github/codeql-action/init@v4.39.7
         with:
           languages: ${{ matrix.language }}
 
       - name: Autobuild
-        uses: github/codeql-action/autobuild@v4.39.6
+        uses: github/codeql-action/autobuild@v4.39.7
 
       - name: Analyze
-        uses: github/codeql-action/analyze@v4.39.6
+        uses: github/codeql-action/analyze@v4.39.7
         with:
           category: '/language:${{ matrix.language }}'
           output: '${{ runner.temp }}/codeql-results'
@@ -58,7 +58,7 @@ jobs:
       # steps at the whole output directory
       - name: Upload SARIF
         id: upload
-        uses: github/codeql-action/upload-sarif@v4.39.6
+        uses: github/codeql-action/upload-sarif@v4.39.7
         with:
           sarif_file: '${{ runner.temp }}/codeql-results'
           wait-for-processing: true
