@@ -26,7 +26,7 @@ class Users(dict):
         self.myself_session = None  # session number of the pymumble thread itself
         self.lock = Lock()
 
-    def update(self, message: Any) -> None:
+    def update(self, message: Any) -> None:  # ty: ignore[incompatible-method-override] -- protocol-message update, intentionally shadows MutableMapping.update
         """Update a user information, based on the incoming message"""
         self.lock.acquire()
 
@@ -78,7 +78,7 @@ class User(dict):
         else:
             self.sound = None
 
-    def update(self, message: Any) -> dict[str, Any]:
+    def update(self, message: Any) -> dict[str, Any]:  # ty: ignore[incompatible-method-override] -- protocol-message update, intentionally shadows MutableMapping.update
         """Update user state, based on an incoming message"""
         actions = dict()
 

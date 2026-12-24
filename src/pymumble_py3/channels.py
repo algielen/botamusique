@@ -24,7 +24,7 @@ class Channels(dict):
 
         self.lock = Lock()
 
-    def update(self, message: Any) -> None:
+    def update(self, message: Any) -> None:  # ty: ignore[incompatible-method-override] -- protocol-message update, intentionally shadows MutableMapping.update
         """Update the channel information based on an incoming message"""
         self.lock.acquire()
 
@@ -152,7 +152,7 @@ class Channel(dict):
                 users.append(user)
         return users
 
-    def update(self, message: Any) -> dict[str, Any]:
+    def update(self, message: Any) -> dict[str, Any]:  # ty: ignore[incompatible-method-override] -- protocol-message update, intentionally shadows MutableMapping.update
         """Update a channel based on an incoming message"""
         actions = dict()
 

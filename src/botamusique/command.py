@@ -613,15 +613,14 @@ def cmd_play_playlist(
         log.debug(f"cmd: fetching media info from playlist url {url}")
         items = get_playlist_info(url, bot.config, start_index=offset, user=user)
         if items:
-            bot.playlist.extend(
-                list(
-                    map(
-                        lambda item: bot.cache.get_cached_wrapper_from_scrap(**item),
-                        items,
-                    )
+            wrappers = list(
+                map(
+                    lambda item: bot.cache.get_cached_wrapper_from_scrap(**item),
+                    items,
                 )
             )
-            for music in items:
+            bot.playlist.extend(wrappers)
+            for music in wrappers:
                 log.info("cmd: add to playlist: " + music.format_debug_string())
         else:
             bot.send_msg(tr("playlist_fetching_failed"), text)
@@ -768,7 +767,7 @@ def cmd_rb_play(
             bot.send_msg(msg, text)
 
 
-yt_last_result = []
+yt_last_result: list[list[str]] = []  # rows from util.youtube_search(): [url, title, uploader]
 yt_last_page = 0  # TODO: if we keep adding global variables, we need to consider sealing all commands up into classes.
 
 
@@ -823,7 +822,7 @@ def cmd_yt_search(
 
 
 def _yt_format_result(
-    results: list[tuple[str, str, str]], start: int, count: int
+    results: list[list[str]], start: int, count: int
 ) -> str:
     msg = '<table><tr><th width="10%">Index</th><th>Title</th><th width="20%">Uploader</th></tr>'
     for index, item in enumerate(results[start : start + count]):

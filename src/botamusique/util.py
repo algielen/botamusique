@@ -18,7 +18,7 @@ import traceback
 import zipfile
 from configparser import ConfigParser
 from importlib import reload
-from typing import Any
+from typing import Any, BinaryIO
 
 import requests
 import yt_dlp as youtube_dl
@@ -478,7 +478,7 @@ class LoggerIOWrapper(io.TextIOWrapper):
         self,
         logger: logging.Logger,
         logging_level: int,
-        fallback_io_buffer: io.RawIOBase,
+        fallback_io_buffer: BinaryIO,
     ) -> None:
         super().__init__(fallback_io_buffer, write_through=True)
         self.logger = logger

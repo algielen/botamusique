@@ -221,7 +221,12 @@ class MusicCache(dict):
         wrappers = []
         for item in items:
             if item:
-                wrappers.append(self.get_cached_wrapper(item, user))
+                # get_cached_wrapper's annotation includes None for falsy
+                # items; the guard above makes that unreachable here, but
+                # keep the check so the declared return type holds.
+                wrapper = self.get_cached_wrapper(item, user)
+                if wrapper is not None:
+                    wrappers.append(wrapper)
         return wrappers
 
     def get_cached_wrapper_from_scrap(self, **kwargs: Any) -> 'CachedItemWrapper':
@@ -240,7 +245,11 @@ class MusicCache(dict):
         items = []
         for dict_from_db in dicts_from_db:
             if dict_from_db:
-                items.append(self.get_cached_wrapper_from_dict(dict_from_db, user))
+                # dict_to_item raises on unknown types rather than returning
+                # None, so this is defensive; keeps the declared type honest.
+                wrapper = self.get_cached_wrapper_from_dict(dict_from_db, user)
+                if wrapper is not None:
+                    items.append(wrapper)
         return items
 
     def get_cached_wrapper_by_id(self, id: str, user: str) -> 'CachedItemWrapper | None':

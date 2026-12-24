@@ -179,7 +179,10 @@ class WebInterface:
         )
         # Translations may contain intentional markup (e.g. <br />); like the
         # templates themselves, the shipped lang files are trusted input.
-        self.app.jinja_env.globals["tr"] = lambda key, *a, **kw: Markup(
+        # Annotated as dict[str, Any]: ty infers jinja_env.globals' value type
+        # from Jinja's built-in globals, which would reject our own entries.
+        jinja_globals: dict[str, Any] = self.app.jinja_env.globals
+        jinja_globals["tr"] = lambda key, *a, **kw: Markup(
             tr_web(key, *a, **kw)
         )
         self._register_routes()
@@ -946,7 +949,10 @@ class WebInterface:
                 with store.open(relative, create=True) as output:
                     try:
                         # Hard cap on the streamed bytes: Content-Length may lie.
-                        file.stream = _CappedStream(file.stream, max_bytes)
+                        # _CappedStream duck-types the read() that
+                        # FileStorage.save() uses (shutil.copyfileobj); the cast
+                        # documents that for the type checker.
+                        file.stream = cast(Any, _CappedStream(file.stream, max_bytes))
                         file.save(output)
                     except BaseException:
                         output.close()

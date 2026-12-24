@@ -2,7 +2,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from hatchling.builders.hooks.plugin.interface import BuildHookInterface
+from hatchling.builders.hooks.plugin.interface import BuildHookInterface  # ty: ignore[import-not-found] -- hatchling is a build-only dependency (pyproject [dependency-groups] build), not installed in the dev venv ty checks
 
 
 class CustomBuildHook(BuildHookInterface):

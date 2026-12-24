@@ -59,6 +59,11 @@ class SoundOutput:
         if not self.encoder or len(self.pcm) == 0:  # no codec configured or no audio sent
             return ()
 
+        # create_encoder() sets encoder, encoder_framesize and codec_type
+        # together, so the guard above implies all three are set.
+        assert self.encoder_framesize is not None
+        assert self.codec_type is not None
+
         samples = int(self.encoder_framesize * PYMUMBLE_SAMPLERATE * 2 * self.channels)  # number of samples in an encoder frame
 
         while len(self.pcm) > 0 and self.sequence_last_time + self.audio_per_packet <= time():  # audio to send and time to send it (since last packet)
@@ -165,6 +170,10 @@ class SoundOutput:
         """add sound to be sent (in PCM 16 bits signed format)"""
         if len(pcm) % 2 != 0:  # check that the data is align on 16 bits
             raise Exception("pcm data must be 16 bits")
+
+        # Callers only add sound while an encoder exists; create_encoder()
+        # sets encoder_framesize together with it.
+        assert self.encoder_framesize is not None
 
         samples = int(self.encoder_framesize * PYMUMBLE_SAMPLERATE * 2 * self.channels)  # number of samples in an encoder frame
 
