@@ -4,7 +4,15 @@ All notable changes to this fork of [azlux/botamusique](https://github.com/azlux
 The fork point is upstream commit `2760a14` (2024-05-14); the first fork release is 8.0.0.
 Versions correspond to the git tags; the current version is aligned with `version` in `pyproject.toml`.
 
-## [Unreleased]
+## [v8.13.0] - 2026-12-24
+
+- **Live broadcasts:** YouTube and Twitch live streams are detected automatically (via yt-dlp's `live_status`) and played as a continuous direct stream with auto-reconnect at the live edge, a `[LIVE]` badge in chat messages, and notifications for upcoming/ended broadcasts. Live broadcasts are never written to the cache.
+- **Opt-in URL streaming:** new `[bot]` option `stream_urls` (default `False`) plays URL media while it downloads instead of waiting for the full download — direct-URL streaming with input seeking and playhead resume. `stream_urls_cache` (default `True`) additionally caches streamed VODs for instant replay, and `audio_bitrate` (default `0`) auto-detects the connected Mumble server's bitrate and selects the first audio quality above it (applies to regular downloads too).
+- **Pipe fallback:** when direct-URL streaming fails (e.g. PO-token-protected YouTube formats), playback automatically falls back to piping yt-dlp's output into ffmpeg. YouTube behavior stays yt-dlp's domain — the direct-URL path can break when YouTube changes, and the pipe fallback covers that.
+- **Original-language audio** is preferred over auto-dubbed tracks when selecting formats and stream URLs.
+- **Windows fix:** absolute download/cache paths are resolved correctly in `solve_filepath`; downloads no longer land inside the source tree.
+
+## [v8.12.0] - 2026-12-12
 
 - **Security:** opt-in TLS certificate verification for the Mumble server connection. New `[server]` options `tls_verify` (`off`/`on`/`pin`), `tls_ca_bundle`, `tls_server_name` and `tls_pinned_fingerprint`. The default stays `off` (unchanged behavior) but now logs a loud warning at startup; `on` verifies the chain against the system store plus `tls_ca_bundle` and checks the hostname, `pin` requires a SHA-256 fingerprint match (self-signed servers). pymumble's `Mumble()` accepts the equivalent `verify_mode`/`server_hostname`/`cafile`/`capath`/`pinned_fingerprint` arguments.
 - **Security:** directory enumeration (library scan, folder listing, tmp-cache cleanup) is anchored to pinned directories instead of walking/scanning by pathname, removing directory-replacement and junction redirects during scans.
