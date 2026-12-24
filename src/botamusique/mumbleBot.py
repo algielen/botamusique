@@ -508,9 +508,10 @@ class MumbleBot:
             if not command:
                 return
 
-            self.log.info(
-                f'bot: received command "{command}" with arguments "{argument}" from {user}'
-            )
+            # Arguments can contain passwords, channel tokens, and private URLs.
+            # Keep them out of INFO logs; command handlers log non-sensitive
+            # operational details themselves where needed.
+            self.log.info(f'bot: received command "{command}" from {user}')
 
             # Anti stupid guy function
             if (

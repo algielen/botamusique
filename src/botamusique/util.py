@@ -25,10 +25,27 @@ import yt_dlp.version  # explicit: code below accesses youtube_dl.version.__vers
 
 from botamusique.database import SettingsDatabase
 from botamusique.localfiles import LocalFiles, UnsafePath, is_reparse
+from botamusique.url_policy import canonicalize_url
 
 YT_PKG_NAME = "yt-dlp"
 
 log = logging.getLogger("bot")
+_QUERY_SECRET_RE = re.compile(
+    r"([?&](?:token|password|passwd|secret|code)=)[^&\s\"']+",
+    flags=re.IGNORECASE,
+)
+
+
+class WebAccessRedactionFilter(logging.Filter):
+    """Redact credentials from request lines before they reach access logs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        record.msg = _QUERY_SECRET_RE.sub(
+            lambda match: match.group(1) + "<redacted>", message
+        )
+        record.args = ()
+        return True
 
 
 def solve_filepath(path: str) -> str:

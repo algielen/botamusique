@@ -46,7 +46,12 @@ from botamusique.media.radio import RadioItem
 from botamusique.media.url import URLItem
 from botamusique.media.url_from_playlist import PlaylistURLItem
 from botamusique.mumbleBot import MumbleBot
-from botamusique.web_auth import WebAuthenticator, current_user
+from botamusique.web_auth import (
+    WebAuthenticator,
+    current_identity,
+    current_user,
+    redact_sensitive_data,
+)
 
 
 class _UploadTooLarge(Exception):
@@ -177,6 +182,16 @@ class WebInterface:
             __name__,
             template_folder=root_dir.joinpath("web", "templates"),
             static_folder=root_dir.joinpath("static"),
+        )
+        access_address = self.bot.config.get(
+            "webinterface", "access_address", fallback=""
+        )
+        self.app.config.update(
+            SESSION_COOKIE_HTTPONLY=True,
+            SESSION_COOKIE_SAMESITE="Lax",
+            # Secure is enabled for HTTPS deployments, including HTTPS
+            # terminated at a trusted reverse proxy.
+            SESSION_COOKIE_SECURE=access_address.lower().startswith("https://"),
         )
         # Translations may contain intentional markup (e.g. <br />); like the
         # templates themselves, the shipped lang files are trusted input.
@@ -410,7 +425,7 @@ class WebInterface:
         )
         if payload:
             log.debug(
-                f"web: Post request from {request.remote_addr} (user: {current_user()}): {payload!s}"
+                f"web: Post request from {request.remote_addr} (user: {current_user()}): {redact_sensitive_data(payload)!s}"
             )
 
             if "add_item_at_once" in payload:
@@ -537,7 +552,7 @@ class WebInterface:
 
             elif "delete_item_from_library" in payload:
                 _id = payload["delete_item_from_library"]
-                if not self.bot.config.getboolean("bot", "delete_allowed"):
+                if not self.bot.is_admin(current_user(), current_identity()):
                     abort(403)
                 item = self.bot.cache.get_item_by_id(_id)
                 if item is None:
@@ -743,9 +758,10 @@ class WebInterface:
                 "upload_enabled": self.bot.config.getboolean(
                     "webinterface", "upload_enabled"
                 )
-                or self.bot.is_admin(current_user()),
-                "delete_allowed": self.bot.config.getboolean("bot", "delete_allowed")
-                or self.bot.is_admin(current_user()),
+                or self.bot.is_admin(current_user(), current_identity()),
+                "delete_allowed": self.bot.is_admin(
+                    current_user(), current_identity()
+                ),
                 "tags": tags,
                 "max_upload_file_size": max_upload_file_size,
             }
@@ -757,7 +773,7 @@ class WebInterface:
         payload = cast(dict[str, Any], request.form if request.form else request.json)
         if payload:
             log.debug(
-                f"web: Post request from {request.remote_addr} (user: {current_user()}): {payload!s}"
+                f"web: Post request from {request.remote_addr} (user: {current_user()}): {redact_sensitive_data(payload)!s}"
             )
 
             if payload.get("action") not in ["add", "query", "delete"]:
@@ -794,7 +810,7 @@ class WebInterface:
 
                     return redirect("./", code=302)
                 elif payload["action"] == "delete":
-                    if self.bot.config.getboolean("bot", "delete_allowed"):
+                    if self.bot.is_admin(current_user(), current_identity()):
                         items = self.bot.cache.dicts_to_items(
                             self.bot.music_db.query_music(condition)
                         )

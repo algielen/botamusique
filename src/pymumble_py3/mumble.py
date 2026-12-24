@@ -696,7 +696,8 @@ class Mumble(threading.Thread):
         elif type == PYMUMBLE_MSG_TYPES_TEXTMESSAGE:
             mess = mumble_pb2.TextMessage()
             mess.ParseFromString(message)
-            self.Log.debug("message: TextMessage : %s", mess)
+            # Message bodies can contain passwords and channel tokens.
+            self.Log.debug("message: TextMessage from actor %s", mess.actor)
 
             self.callbacks(PYMUMBLE_CLBK_TEXTMESSAGERECEIVED, mess)
 
