@@ -37,6 +37,7 @@ from botamusique.media.cache import CachedItemWrapper, ItemNotCachedError, Music
 from botamusique.media.item import PreparationFailedError, ValidationFailedError
 from botamusique.media.playlist import BasePlaylist
 from botamusique.media.url import URLItem
+from botamusique.url_policy import URLPolicyError, check_url
 from pymumble_py3.mumble import Mumble
 from pymumble_py3.pymumble_constants import (
     MUMBLE_PERM_ENTER,
@@ -526,11 +527,19 @@ class MumbleBot:
                 self.mumble.users[text.actor].send_text_message(tr("user_ban"))
                 return
 
-            if not self.is_admin(user) and argument:
+            if argument:
                 input_url = util.get_url_from_input(argument)
-                if input_url and self.db.has_option("url_ban", input_url):
-                    self.mumble.users[text.actor].send_text_message(tr("url_ban"))
-                    return
+                if input_url:
+                    try:
+                        check_url(input_url, self.config, getattr(self, "db", None))
+                    except URLPolicyError as error:
+                        message = (
+                            tr("url_ban", url=escape(input_url))
+                            if error.reason == "banned"
+                            else tr("bad_url")
+                        )
+                        self.mumble.users[text.actor].send_text_message(message)
+                        return
 
             command_exc = ""
             try:
@@ -772,6 +781,29 @@ class MumbleBot:
                 music_wrapper.format_debug_string(),
             )
             return
+
+        # Authoritative last check before ffmpeg/yt-dlp receives any remote
+        # URL.  This covers restored items, radio, and secondary stream URLs.
+        item = music_wrapper.item()
+        candidates = [getattr(item, "url", "")]
+        if isinstance(item, URLItem):
+            candidates.append(item.stream_url)
+        for candidate in candidates:
+            if not isinstance(candidate, str) or not candidate:
+                continue
+            try:
+                check_url(candidate, self.config, getattr(self, "db", None))
+            except URLPolicyError as error:
+                message = (
+                    tr("url_ban", url=escape(candidate))
+                    if error.reason == "banned"
+                    else tr("bad_url")
+                )
+                self.send_channel_msg(message)
+                self.playlist.remove_by_id(music_wrapper.id)
+                self.cache.free_and_delete(music_wrapper.id)
+                return
+
         self.live_reconnect_blocked = False
         self._pipe_proc = None
 
@@ -837,6 +869,10 @@ class MumbleBot:
             # workarounds in this file.
             if start_from > 0:
                 command += ["-ss", f"{start_from:f}"]
+            # Do not let a remote playlist redirect ffmpeg to local files or
+            # other non-network protocols.  IP egress filtering still belongs
+            # at the deployment proxy when the opt-in policy is not enough.
+            command += ["-protocol_whitelist", "http,https,tcp,tls,crypto"]
             command += ["-i", uri]
         else:
             command += ["-i", uri, "-ss", f"{start_from:f}"]

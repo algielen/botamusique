@@ -3,7 +3,6 @@
 import datetime
 import hashlib
 import hmac
-import html
 import io
 import json
 import logging
@@ -224,19 +223,16 @@ class Dir:
 
 def get_url_from_input(string: str) -> str:
     string = string.strip()
-    if not (string.startswith("http") or string.startswith("HTTP")):
+    if not re.match(r"^https?://", string, flags=re.IGNORECASE):
         res = re.search('href="(.+?)"', string, flags=re.IGNORECASE)
         if res:
             string = res.group(1)
         else:
             return ""
 
-    if match := re.search("(http|https)://(\\S*)?/(\\S*)", string, flags=re.IGNORECASE):
-        url = match[1].lower() + "://" + match[2].lower() + "/" + match[3]
-        # https://github.com/mumble-voip/mumble/issues/4999
-        return html.unescape(url)
-    else:
-        return ""
+    # Mumble clients HTML-escape links; canonicalization also handles case,
+    # default ports, dot segments, fragments, and trailing-slash variants.
+    return canonicalize_url(string) or ""
 
 
 def youtube_search(query: str, config: ConfigParser) -> list[list[str]]:

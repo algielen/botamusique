@@ -25,6 +25,7 @@ from botamusique.media import playlist
 from botamusique.media.cache import CachedItemWrapper
 from botamusique.media.url_from_playlist import get_playlist_info
 from botamusique.mumbleBot import MumbleBot
+from botamusique.url_policy import URLPolicyError, canonicalize_url, check_url
 from pymumble_py3 import pymumble_constants
 
 log = logging.getLogger("bot")
@@ -243,6 +244,65 @@ REGEX_MATCH_TIMEOUT = 5.0  # seconds; watchdog for user-supplied patterns
 song_shortlist = []
 
 
+def _command_url_allowed(bot: MumbleBot, url: str, text: Any) -> bool:
+    try:
+        check_url(url, bot.config, bot.db)
+    except URLPolicyError as error:
+        if error.reason == "banned":
+            bot.send_msg(tr("url_ban", url=escape(url)), text)
+        else:
+            bot.send_msg(tr("bad_url"), text)
+        return False
+    return True
+
+
+def _remove_url_variants(bot: MumbleBot, section: str, url: str) -> None:
+    canonical = canonicalize_url(url)
+    for row in bot.db.items(section):
+        if not isinstance(row, (list, tuple)) or not isinstance(row[0], str):
+            continue
+        stored = row[0]
+        if stored == url or (
+            canonical is not None and canonicalize_url(stored) == canonical
+        ):
+            bot.db.remove_option(section, stored)
+
+
+def _remove_url_items(bot: MumbleBot, url: str) -> None:
+    """Remove every cached/queued item whose URL canonicalizes to the ban."""
+    canonical = canonicalize_url(url)
+    ids = set()
+    try:
+        wrappers = list(bot.playlist)
+    except TypeError:
+        wrappers = []
+    for wrapper in wrappers:
+        try:
+            item = wrapper.item()
+            item_url = getattr(item, "url", "")
+            if isinstance(item_url, str) and (
+                item_url == url
+                or (canonical is not None and canonicalize_url(item_url) == canonical)
+            ):
+                ids.add(wrapper.id)
+        except Exception:
+            continue
+    try:
+        cached_items = list(bot.cache.values())
+    except (AttributeError, TypeError):
+        cached_items = []
+    for item in cached_items:
+        item_url = getattr(item, "url", "")
+        if isinstance(item_url, str) and (
+            item_url == url
+            or (canonical is not None and canonicalize_url(item_url) == canonical)
+        ):
+            ids.add(item.id)
+    for item_id in ids:
+        bot.playlist.remove_by_id(item_id)
+        bot.cache.free_and_delete(item_id)
+
+
 # ---------------- Commands ------------------
 
 
@@ -309,28 +369,22 @@ def cmd_url_ban(
     global log
 
     url = util.get_url_from_input(parameter)
-    if url:
-        _id = bot.cache.get_item(type="url", url=url).id
-        bot.cache.free_and_delete(_id)
-        bot.playlist.remove_by_id(_id)
-    else:
+    if not url:
         current = bot.playlist.current_item()
-        if current is not None and current.type == "url":
+        if current is not None:
             item = current.item()
-            url = item.url
-            bot.cache.free_and_delete(item.id)
-            bot.playlist.remove_by_id(item.id)
-        else:
-            bot.send_msg(tr("bad_parameter", command=command), text)
-            return
+            candidate = getattr(item, "url", "")
+            if isinstance(candidate, str) and candidate:
+                url = candidate
+    if not url:
+        bot.send_msg(tr("bad_parameter", command=command), text)
+        return
 
-    # Remove from the whitelist first
-    if bot.db.has_option("url_whitelist", url):
-        bot.db.remove_option("url_whitelist", url)
-        bot.send_msg(tr("url_unwhitelist_success", url=escape(url)), text)
-
-    if not bot.db.has_option("url_ban", url):
-        bot.db.set("url_ban", url, None)
+    url = canonicalize_url(url) or url
+    _remove_url_items(bot, url)
+    _remove_url_variants(bot, "url_whitelist", url)
+    _remove_url_variants(bot, "url_ban", url)
+    bot.db.set("url_ban", url, None)
     bot.send_msg(tr("url_ban_success", url=escape(url)), text)
 
 
@@ -350,7 +404,7 @@ def cmd_url_unban(
 ) -> None:
     url = util.get_url_from_input(parameter)
     if url:
-        bot.db.remove_option("url_ban", url)
+        _remove_url_variants(bot, "url_ban", url)
         bot.send_msg(tr("url_unban_success", url=escape(url)), text)
     else:
         bot.send_msg(tr("bad_parameter", command=command), text)
@@ -361,14 +415,10 @@ def cmd_url_whitelist(
 ) -> None:
     url = util.get_url_from_input(parameter)
     if url:
-        # Unban first
-        if bot.db.has_option("url_ban", url):
-            bot.db.remove_option("url_ban", url)
-            bot.send_msg(tr("url_unban_success"), text)
-
-        # Then add to whitelist
-        if not bot.db.has_option("url_whitelist", url):
-            bot.db.set("url_whitelist", url, None)
+        _remove_url_variants(bot, "url_ban", url)
+        _remove_url_variants(bot, "url_whitelist", url)
+        url = canonicalize_url(url) or url
+        bot.db.set("url_whitelist", url, None)
         bot.send_msg(tr("url_whitelist_success", url=escape(url)), text)
     else:
         bot.send_msg(tr("bad_parameter", command=command), text)
@@ -390,7 +440,7 @@ def cmd_url_unwhitelist(
 ) -> None:
     url = util.get_url_from_input(parameter)
     if url:
-        bot.db.remove_option("url_whitelist", url)
+        _remove_url_variants(bot, "url_whitelist", url)
         bot.send_msg(tr("url_unwhitelist_success"), text)
     else:
         bot.send_msg(tr("bad_parameter", command=command), text)
@@ -607,6 +657,8 @@ def cmd_play_url(
 
     url = util.get_url_from_input(parameter)
     if url:
+        if not _command_url_allowed(bot, url, text):
+            return
         music_wrapper = bot.cache.get_cached_wrapper_from_scrap(
             type="url", url=url, user=user
         )
@@ -633,8 +685,12 @@ def cmd_play_playlist(
 
     url = util.get_url_from_input(parameter)
     if url:
+        if not _command_url_allowed(bot, url, text):
+            return
         log.debug(f"cmd: fetching media info from playlist url {url}")
-        items = get_playlist_info(url, bot.config, start_index=offset, user=user)
+        items = get_playlist_info(
+            url, bot.config, start_index=offset, user=user, settings_db=bot.db
+        )
         if items:
             wrappers = [bot.cache.get_cached_wrapper_from_scrap(**item) for item in items]
             bot.playlist.extend(wrappers)
@@ -666,6 +722,8 @@ def cmd_play_radio(
             parameter = parameter.split()[0]
         url = util.get_url_from_input(parameter)
         if url:
+            if not _command_url_allowed(bot, url, text):
+                return
             music_wrapper = bot.cache.get_cached_wrapper_from_scrap(
                 type="radio", url=url, user=user
             )
@@ -772,6 +830,12 @@ def cmd_rb_play(
         log.debug(f"cmd: Added station to playlist {stationname}")
         bot.send_msg(msg, text)
         if url != "-1":
+            url = util.get_url_from_input(url)
+            if not url:
+                bot.send_msg(tr("bad_url"), text)
+                return
+            if not _command_url_allowed(bot, url, text):
+                return
             log.info("cmd: Found url: " + url)
             music_wrapper = bot.cache.get_cached_wrapper_from_scrap(
                 type="radio", url=url, name=stationname, user=user

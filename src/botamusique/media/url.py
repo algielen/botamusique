@@ -1,7 +1,6 @@
 import base64
 import contextlib
 import glob
-import hashlib
 import logging
 import os
 import threading
@@ -23,6 +22,14 @@ from botamusique.media.item import (
     PreparationFailedError,
     ValidationFailedError,
 )
+from botamusique.url_policy import (
+    URLPolicyError,
+    canonicalize_url,
+    check_url,
+    generate_url_id,
+    is_url_whitelisted,
+    request_with_policy,
+)
 from botamusique.util import format_time
 
 log = logging.getLogger("bot")
@@ -35,10 +42,10 @@ class URLItem(BaseItem):
         self.temp_folder = temp_folder
         self.config = config
         self.settings_db = settings_db
-        self.url = url if url[-1] != "/" else url[:-1]
+        self.url = canonicalize_url(url) or url.rstrip("/")
         self.title = ""
         self.duration = 0
-        self.id = self.generate_id(url)
+        self.id = self.generate_id(self.url)
         self.path = temp_folder + self.id
         self.thumbnail = ""
         self.keywords = ""
@@ -71,7 +78,7 @@ class URLItem(BaseItem):
         instance.temp_folder = tmp_folder
         instance.config = config
         instance.settings_db = settings_db
-        instance.url = d['url']
+        instance.url = canonicalize_url(d['url']) or d['url']
         instance.thumbnail = d['thumbnail']
         instance.downloading = False
         instance.type = "url"
@@ -87,7 +94,7 @@ class URLItem(BaseItem):
 
     @staticmethod
     def generate_id(url: str) -> str:
-        return hashlib.md5(url.encode()).hexdigest()
+        return generate_url_id(url)
 
     def uri(self) -> str:
         if self.pipe_mode:
@@ -139,9 +146,30 @@ class URLItem(BaseItem):
         """Target audio bitrate in kbps (0 = unknown: legacy format pick)."""
         return self.config.getint('bot', 'audio_bitrate', fallback=0) / 1000.0
 
+    def _policy_message(self, error: URLPolicyError) -> str:
+        if error.reason == "banned":
+            return tr("url_ban", url=escape(self.url))
+        return tr("bad_url")
+
+    def _check_policy(self) -> None:
+        try:
+            check_url(self.url, self.config, self.settings_db)
+        except URLPolicyError as error:
+            self.ready = "failed"
+            raise ValidationFailedError(self._policy_message(error)) from error
+
+    def _check_policy_for_preparation(self) -> None:
+        try:
+            self._check_policy()
+        except ValidationFailedError as error:
+            raise PreparationFailedError(error.msg) from error
+
     def validate(self) -> bool:
         try:
             self.validating_lock.acquire()
+            # This must precede every ready/cache early return: bans and the
+            # optional destination policy apply to existing items too.
+            self._check_policy()
             if self.ready in ['yes', 'validated'] and not self.is_live and not self.stream_vod \
                     and not self.pipe_mode:
                 return True
@@ -152,10 +180,6 @@ class URLItem(BaseItem):
             if os.path.exists(self.path):
                 self.ready = "yes"
                 return True
-
-            # Check if this url is banned
-            if self.settings_db.has_option('url_ban', self.url):
-                raise ValidationFailedError(tr('url_ban', url=escape(self.url)))
 
             # avoid multiple process validating in the meantime
             info = self._get_info_from_url()
@@ -168,7 +192,7 @@ class URLItem(BaseItem):
             max_duration = self.config.getint('bot', 'max_track_duration') * 60
             if max_duration and \
                     not self.is_live and \
-                    not self.settings_db.has_option('url_whitelist', self.url) and \
+                    not is_url_whitelisted(self.settings_db, self.url) and \
                     self.duration > max_duration:
                 log.info(
                     "url: " + self.url + " has a duration of " + str(self.duration / 60) + " min -- too long")
@@ -184,6 +208,7 @@ class URLItem(BaseItem):
 
     # Run in a other thread
     def prepare(self) -> bool:
+        self._check_policy_for_preparation()
         if self.is_live:
             # Nothing to download: the stream URL was resolved during
             # validate() (or yt-dlp pipe mode was selected as fallback).
@@ -348,7 +373,11 @@ class URLItem(BaseItem):
         try:
             probe_headers = dict(headers or {})
             probe_headers["Range"] = "bytes=0-1023"
-            response = requests.get(url, headers=probe_headers, timeout=8, stream=True)
+            response = request_with_policy(
+                "get", url, self.config, self.settings_db,
+                headers=probe_headers, timeout=8, stream=True,
+                request_get=requests.get,
+            )
             status = response.status_code
             response.close()
             return 200 <= status < 400
@@ -427,6 +456,11 @@ class URLItem(BaseItem):
         candidates = self._stream_candidates(info)
         for attempt in range(2):
             for url, headers in candidates:
+                try:
+                    check_url(url, self.config, self.settings_db)
+                except URLPolicyError:
+                    self.log.warning("url: rejecting secondary stream URL %s", url)
+                    continue
                 if self._probe_stream_url(url, headers):
                     return url, headers
             if attempt == 0 and candidates:
@@ -501,6 +535,7 @@ class URLItem(BaseItem):
         PreparationFailedError if the broadcast has ended or is unreachable.
         """
         self.log.info("url: re-resolving live stream %s", self.url)
+        self._check_policy_for_preparation()
         try:
             info = self._extract_info()
         except youtube_dl.utils.DownloadError as e:
@@ -543,6 +578,7 @@ class URLItem(BaseItem):
         position. Raises PreparationFailedError if the media is unreachable.
         """
         self.log.info("url: re-resolving stream URL %s", self.url)
+        self._check_policy_for_preparation()
         try:
             info = self._extract_info()
         except youtube_dl.utils.DownloadError as e:
@@ -612,6 +648,7 @@ class URLItem(BaseItem):
         return ydl_opts
 
     def _download(self) -> bool:
+        self._check_policy_for_preparation()
         util.clear_tmp_folder(self.temp_folder, self.config.getint('bot', 'tmp_folder_max_size'))
 
         self.downloading = True
@@ -665,6 +702,7 @@ class URLItem(BaseItem):
         (see prefers_stream() and validate())."""
         if os.path.exists(self.path):
             return
+        self._check_policy_for_preparation()
         util.clear_tmp_folder(self.temp_folder, self.config.getint('bot', 'tmp_folder_max_size'))
         base_path = self.temp_folder + self.id
         self.log.info("url: background cache download of %s", self.url)

@@ -13,6 +13,7 @@ from botamusique.media.item import BaseItem
 from botamusique.media.radio import RadioItem
 from botamusique.media.url import URLItem
 from botamusique.media.url_from_playlist import PlaylistURLItem
+from botamusique.url_policy import canonicalize_url, legacy_url_id
 from botamusique.util import solve_filepath
 
 
@@ -47,6 +48,13 @@ class MusicCache(dict):
     def get_item(self, **kwargs: Any) -> BaseItem:
         # kwargs should provide type and other parameters to build the item if not in the library.
         item_type = kwargs['type']
+        raw_url = kwargs.get('url')
+        legacy_id = None
+        if item_type in ('url', 'url_from_playlist', 'radio') and isinstance(raw_url, str):
+            legacy_id = legacy_url_id(raw_url)
+            canonical = canonicalize_url(raw_url)
+            if canonical is not None:
+                kwargs['url'] = canonical
 
         if 'id' in kwargs:
             id = kwargs['id']
@@ -65,11 +73,15 @@ class MusicCache(dict):
 
         if id in self:
             return self[id]
+        if legacy_id is not None and legacy_id != id and legacy_id in self:
+            return self[legacy_id]
 
         # if not cached, query the database
         item = self.fetch(id)
+        if item is None and legacy_id is not None and legacy_id != id:
+            item = self.fetch(legacy_id)
         if item is not None:
-            self[id] = item
+            self[item.id] = item
             self.log.debug(f"library: music found in database: {item.format_debug_string()}")
             return item
 
@@ -110,8 +122,9 @@ class MusicCache(dict):
     def fetch(self, id: str) -> BaseItem | None:
         music_dict = self.music_db.query_music_by_id(id)
         if music_dict:
-            self[id] = self.dict_to_item(music_dict)
-            return self[id]
+            item = self.dict_to_item(music_dict)
+            self[item.id] = item
+            return item
         else:
             return None
 

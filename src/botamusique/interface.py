@@ -46,6 +46,7 @@ from botamusique.media.radio import RadioItem
 from botamusique.media.url import URLItem
 from botamusique.media.url_from_playlist import PlaylistURLItem
 from botamusique.mumbleBot import MumbleBot
+from botamusique.url_policy import URLPolicyError, check_url
 from botamusique.web_auth import (
     WebAuthenticator,
     current_identity,
@@ -247,6 +248,13 @@ class WebInterface:
             self.app.wsgi_app = ReverseProxied(
                 self.app.wsgi_app, trusted.split(",")
             )
+
+
+    def _validate_remote_url(self, url: str) -> None:
+        try:
+            check_url(url, self.bot.config, self.bot.db)
+        except URLPolicyError as error:
+            abort(403 if error.reason == "banned" else 400)
 
     def run(self, port: int, host: str) -> None:
         self.app.run(port=port, host=host)
@@ -480,6 +488,7 @@ class WebInterface:
                 url = util.get_url_from_input(str(payload["add_url"]))
                 if not url:
                     abort(400)
+                self._validate_remote_url(url)
                 music_wrapper = self.bot.cache.get_cached_wrapper_from_scrap(
                     type="url", url=url, user=current_user()
                 )
@@ -494,6 +503,7 @@ class WebInterface:
                 url = util.get_url_from_input(str(payload["add_radio"]))
                 if not url:
                     abort(400)
+                self._validate_remote_url(url)
                 music_wrapper = self.bot.cache.get_cached_wrapper_from_scrap(
                     type="radio", url=url, user=current_user()
                 )
