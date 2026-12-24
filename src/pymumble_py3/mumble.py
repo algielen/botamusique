@@ -607,7 +607,19 @@ class Mumble(threading.Thread):
             type == PYMUMBLE_MSG_TYPES_UDPTUNNEL
         ):  # audio encapsulated in control message
             if self.sound_output:
-                self.sound_received(message)
+                try:
+                    self.sound_received(message)
+                except (
+                    IndexError,
+                    struct.error,
+                    tools.InvalidVarInt,
+                    TypeError,
+                    ValueError,
+                    OverflowError,
+                ) as error:
+                    # A malformed datagram is isolated to that datagram; it
+                    # must not terminate the control/reconnect thread.
+                    self.Log.warning("ignoring malformed audio packet: %s", error)
 
         elif type == PYMUMBLE_MSG_TYPES_VERSION:
             mess = mumble_pb2.Version()
@@ -699,8 +711,13 @@ class Mumble(threading.Thread):
             mess = mumble_pb2.ACL()
             mess.ParseFromString(message)
             self.Log.debug("message: ACL : %s", mess)
-            self.channels[mess.channel_id].update_acl(mess)
-            self.callbacks(PYMUMBLE_CLBK_ACLRECEIVED, mess)
+            if mess.channel_id in self.channels:
+                self.channels[mess.channel_id].update_acl(mess)
+                self.callbacks(PYMUMBLE_CLBK_ACLRECEIVED, mess)
+            else:
+                self.Log.warning(
+                    "ignoring ACL for unknown channel %s", mess.channel_id
+                )
 
         elif type == PYMUMBLE_MSG_TYPES_QUERYUSERS:
             mess = mumble_pb2.QueryUsers()

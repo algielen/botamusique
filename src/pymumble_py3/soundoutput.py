@@ -165,9 +165,10 @@ class SoundOutput:
         if len(pcm) % 2 != 0:  # check that the data is align on 16 bits
             raise Exception("pcm data must be 16 bits")
 
-        # Callers only add sound while an encoder exists; create_encoder()
-        # sets encoder_framesize together with it.
-        assert self.encoder_framesize is not None
+        # An unsupported server codec disables output rather than raising
+        # into the control thread.  Ignore audio until a supported codec arrives.
+        if not self.encoder or self.encoder_framesize is None:
+            return
 
         samples = int(self.encoder_framesize * PYMUMBLE_SAMPLERATE * 2 * self.channels)  # number of samples in an encoder frame
 
@@ -191,9 +192,18 @@ class SoundOutput:
         return sum(len(chunk) for chunk in self.pcm) / 2. / PYMUMBLE_SAMPLERATE / self.channels
 
     def set_default_codec(self, codecversion):
-        """Set the default codec to be used to send packets"""
+        """Set the default codec, containing unsupported server selections."""
         self.codec = codecversion
-        self.create_encoder()
+        try:
+            self.create_encoder()
+        except CodecNotSupportedError:
+            # CodecVersion is server-controlled.  Disable output cleanly
+            # instead of letting a non-Opus selection kill the Mumble thread.
+            self.codec = None
+            self.encoder = None
+            self.encoder_framesize = None
+            self.codec_type = None
+            self.Log.warning("unsupported audio codec requested by server; output disabled")
 
     def create_encoder(self):
         """create the encoder instance, and set related constants"""
