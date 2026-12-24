@@ -581,7 +581,7 @@ def cmd_play_file(
     if do_not_refresh_cache:
         bot.send_msg(tr("no_file"), text)
     else:
-        bot.cache.build_dir_cache()
+        bot.cache.refresh_dir_cache()
         cmd_play_file(bot, user, text, command, parameter, do_not_refresh_cache=True)
 
 
@@ -637,7 +637,7 @@ def cmd_play_file_match(
                 if do_not_refresh_cache:
                     bot.send_msg(tr("no_file"), text)
                 else:
-                    bot.cache.build_dir_cache()
+                    bot.cache.refresh_dir_cache()
                     cmd_play_file_match(
                         bot, user, text, command, parameter, do_not_refresh_cache=True
                     )
@@ -1455,13 +1455,28 @@ def cmd_repeat(
     global log
 
     repeat = 1
-    if parameter and parameter.isdigit():
+    if parameter:
+        # Bound the string before int() as well as the resulting allocation.
+        if not parameter.isdigit() or len(parameter) > 3:
+            bot.send_msg(tr("bad_parameter", command=command), text)
+            return
         repeat = int(parameter)
+        if repeat < 1 or repeat > 100:
+            bot.send_msg(tr("bad_parameter", command=command), text)
+            return
 
     if music := bot.playlist.current_item():
-        for _ in range(repeat):
-            bot.playlist.insert(bot.playlist.current_index + 1, music)
-            log.info("bot: add to playlist: " + music.format_debug_string())
+        limit = playlist.max_playlist_items(bot.config)
+        if len(bot.playlist) + repeat > limit:
+            bot.send_msg(tr("playlist_full", max=limit), text)
+            return
+        try:
+            for _ in range(repeat):
+                bot.playlist.insert(bot.playlist.current_index + 1, music)
+                log.info("bot: add to playlist: " + music.format_debug_string())
+        except playlist.PlaylistFullError as error:
+            bot.send_msg(tr("playlist_full", max=error.limit), text)
+            return
 
         bot.send_channel_msg(
             tr("repeat", song=music.format_song_string(), n=str(repeat))

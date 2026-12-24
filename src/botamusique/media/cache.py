@@ -1,6 +1,7 @@
 import contextlib
 import logging
 import threading
+import time
 from configparser import ConfigParser
 from typing import Any
 
@@ -21,6 +22,9 @@ class ItemNotCachedError(Exception):
     pass
 
 
+AUTO_RESCAN_INTERVAL_SECONDS = 30.0
+
+
 class MusicCache(dict):
     def __init__(self, music_db: MusicDatabase, settings_db: SettingsDatabase, config: ConfigParser, music_folder: str) -> None:
         super().__init__()
@@ -31,6 +35,8 @@ class MusicCache(dict):
         self.tmp_folder = solve_filepath(config.get('bot', 'tmp_folder'))
         self.log = logging.getLogger("bot")
         self.dir_lock = threading.Lock()
+        self._auto_rescan_lock = threading.Lock()
+        self._last_auto_rescan: float | None = None
 
     def get_item_by_id(self, id: str) -> BaseItem | None:
         if id in self:
@@ -173,6 +179,25 @@ class MusicCache(dict):
     def free_all(self) -> None:
         self.log.debug("library: all cache freed")
         self.clear()
+
+    def refresh_dir_cache(self) -> bool:
+        """Run a user-triggered rescan at most once per interval.
+
+        Lookup misses and the web rescan button use this coalescing path;
+        startup and the explicit admin command call build_dir_cache() directly.
+        The timestamp is reserved before scanning so concurrent requests cannot
+        start a stack of full-library walks.
+        """
+        with self._auto_rescan_lock:
+            now = time.monotonic()
+            if (
+                self._last_auto_rescan is not None
+                and now - self._last_auto_rescan < AUTO_RESCAN_INTERVAL_SECONDS
+            ):
+                return False
+            self._last_auto_rescan = now
+        self.build_dir_cache()
+        return True
 
     def build_dir_cache(self) -> None:
         with self.dir_lock:

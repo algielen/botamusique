@@ -9,6 +9,7 @@ import pytest
 from botamusique.media.cache import CachedItemWrapper
 from botamusique.media.playlist import (
     OneshotPlaylist,
+    PlaylistFullError,
     RandomPlaylist,
     RepeatPlaylist,
     get_playlist,
@@ -451,3 +452,29 @@ class TestVersionTracking:
         v = oneshot.version
         oneshot.clear()
         assert oneshot.version > v
+
+
+def test_remove_by_id_removes_all_duplicates_and_preserves_neighbors(repeat_playlist, mock_cache):
+    wrappers = _add_items(repeat_playlist, mock_cache, 5)
+    duplicate = wrappers[1]
+    repeat_playlist.insert(2, duplicate)
+    repeat_playlist.insert(4, duplicate)
+    repeat_playlist.current_index = 3
+    remaining_ids = [wrapper.id for wrapper in wrappers if wrapper.id != duplicate.id]
+
+    repeat_playlist.remove_by_id(duplicate.id)
+
+    assert [wrapper.id for wrapper in repeat_playlist] == remaining_ids
+    assert duplicate.id not in mock_cache
+    assert all(wrapper.id in mock_cache for wrapper in wrappers if wrapper.id != duplicate.id)
+    assert -1 <= repeat_playlist.current_index < len(repeat_playlist)
+
+
+def test_playlist_capacity_is_checked_before_append(oneshot, mock_cache):
+    _add_items(oneshot, mock_cache, 20)
+    extra = _radio_item(99)
+    mock_cache[extra.id] = extra
+    wrapper = CachedItemWrapper(mock_cache, extra.id, extra.type, "user")
+    with pytest.raises(PlaylistFullError):
+        oneshot.append(wrapper)
+    assert len(oneshot) == 20

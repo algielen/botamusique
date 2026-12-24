@@ -35,7 +35,7 @@ from botamusique.localfiles import (
 )
 from botamusique.media.cache import CachedItemWrapper, ItemNotCachedError, MusicCache
 from botamusique.media.item import PreparationFailedError, ValidationFailedError
-from botamusique.media.playlist import BasePlaylist
+from botamusique.media.playlist import BasePlaylist, PlaylistFullError
 from botamusique.media.url import URLItem
 from botamusique.url_policy import URLPolicyError, check_url
 from pymumble_py3.mumble import Mumble
@@ -592,6 +592,8 @@ class MumbleBot:
                 self.cmd_handle[command_exc]["handle"](
                     self, user, text, command_exc, argument
                 )
+            except PlaylistFullError as error:
+                self.send_msg(tr("playlist_full", max=error.limit), text)
             except Exception:
                 error_traceback = traceback.format_exc()
                 error = error_traceback.rstrip().split("\n")[-1]

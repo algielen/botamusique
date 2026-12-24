@@ -41,7 +41,7 @@ from botamusique.localfiles import (
 )
 from botamusique.media.file import FileItem
 from botamusique.media.item import BaseItem
-from botamusique.media.playlist import get_playlist
+from botamusique.media.playlist import PlaylistFullError, get_playlist
 from botamusique.media.radio import RadioItem
 from botamusique.media.url import URLItem
 from botamusique.media.url_from_playlist import PlaylistURLItem
@@ -194,6 +194,7 @@ class WebInterface:
             # terminated at a trusted reverse proxy.
             SESSION_COOKIE_SECURE=access_address.lower().startswith("https://"),
         )
+        self.app.register_error_handler(PlaylistFullError, self._playlist_full)
         # Translations may contain intentional markup (e.g. <br />); like the
         # templates themselves, the shipped lang files are trusted input.
         # Annotated as dict[str, Any]: ty infers jinja_env.globals' value type
@@ -249,6 +250,8 @@ class WebInterface:
                 self.app.wsgi_app, trusted.split(",")
             )
 
+    def _playlist_full(self, error: PlaylistFullError) -> tuple[Response, int]:
+        return jsonify({"error": tr_web("playlist_full", max=error.limit)}), 403
 
     def _validate_remote_url(self, url: str) -> None:
         try:
@@ -639,7 +642,7 @@ class WebInterface:
                     self.bot.db.set("playlist", "playback_mode", "autoplay")
                     log.info("web: playback mode changed to autoplay.")
                 if action == "rescan":
-                    self.bot.cache.build_dir_cache()
+                    self.bot.cache.refresh_dir_cache()
                     self.bot.music_db.manage_special_tags()
                     log.info("web: Local file cache refreshed.")
                 elif action == "stop":

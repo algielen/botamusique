@@ -12,6 +12,26 @@ from botamusique.media.cache import CachedItemWrapper, ItemNotCachedError, Music
 from botamusique.media.item import ValidationFailedError
 
 SendMsgCallback = Callable[[str], None]
+DEFAULT_MAX_TRACK_PLAYLIST = 20
+
+
+class PlaylistFullError(Exception):
+    """Raised before a user-driven addition exceeds the configured queue cap."""
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(f"playlist limit is {limit}")
+        self.limit = limit
+
+
+def max_playlist_items(config: ConfigParser) -> int:
+    """Return a safe queue ceiling, including for minimal test configs."""
+    try:
+        value = config.getint(
+            "bot", "max_track_playlist", fallback=DEFAULT_MAX_TRACK_PLAYLIST
+        )
+    except (AttributeError, TypeError, ValueError):
+        value = DEFAULT_MAX_TRACK_PLAYLIST
+    return value if isinstance(value, int) and value > 0 else DEFAULT_MAX_TRACK_PLAYLIST
 
 
 def get_playlist(mode: str, cache: MusicCache, settings_db: SettingsDatabase, music_db: MusicDatabase, config: ConfigParser, send_channel_msg: SendMsgCallback | None, _list: BasePlaylist | None = None, _index: int | None = None) -> BasePlaylist:
@@ -62,6 +82,14 @@ class BasePlaylist(list):
         self.log = logging.getLogger("bot")
         self.validating_thread_lock = threading.Lock()
         self.playlist_lock = threading.RLock()
+        self._restoring = False
+
+    def _check_capacity(self, additional: int) -> None:
+        if self._restoring:
+            return
+        limit = max_playlist_items(self.config)
+        if len(self) + additional > limit:
+            raise PlaylistFullError(limit)
 
     def is_empty(self) -> bool:
         return len(self) == 0
@@ -69,13 +97,18 @@ class BasePlaylist(list):
     def from_list(self, _list: list[CachedItemWrapper], current_index: int) -> Self:
         self.version += 1
         super().clear()
-        self.extend(_list)
+        self._restoring = True
+        try:
+            self.extend(_list)
+        finally:
+            self._restoring = False
         self.current_index = current_index
 
         return self
 
     def append(self, item: CachedItemWrapper) -> CachedItemWrapper:  # ty: ignore[incompatible-method-override]
         with self.playlist_lock:
+            self._check_capacity(1)
             self.version += 1
             super().append(item)
             self.pending_items.append(item)
@@ -86,6 +119,7 @@ class BasePlaylist(list):
 
     def insert(self, index: int, item: CachedItemWrapper) -> CachedItemWrapper:  # ty: ignore[incompatible-method-override]
         with self.playlist_lock:
+            self._check_capacity(1)
             self.version += 1
             if index == -1:
                 index = self.current_index
@@ -103,6 +137,7 @@ class BasePlaylist(list):
 
     def extend(self, items: list[CachedItemWrapper]) -> list[CachedItemWrapper]:  # ty: ignore[incompatible-method-override]
         with self.playlist_lock:
+            self._check_capacity(len(items))
             self.version += 1
             super().extend(items)
             self.pending_items.extend(items)
@@ -164,16 +199,15 @@ class BasePlaylist(list):
         return removed
 
     def remove_by_id(self, id: str) -> None:
-        to_be_removed = []
-        for index, wrapper in enumerate(self):
-            if wrapper.id == id:
-                to_be_removed.append(index)
-
-        if to_be_removed:
-            self.version += 1
-
-        for index in to_be_removed:
-            self.remove(index)
+        # Remove from the end so earlier removals cannot invalidate the
+        # indices of duplicates still waiting to be removed.  The RLock also
+        # makes the scan and all index adjustments one atomic operation.
+        with self.playlist_lock:
+            to_be_removed = [
+                index for index, wrapper in enumerate(self) if wrapper.id == id
+            ]
+            for index in sorted(to_be_removed, reverse=True):
+                self.remove(index)
 
     def current_item(self) -> CachedItemWrapper | None:
         with self.playlist_lock:
@@ -254,35 +288,45 @@ class BasePlaylist(list):
     def _check_valid(self) -> None:
         self.log.debug("playlist: start validating...")
         self.validating_thread_lock.acquire()
-        while len(self.pending_items) > 0:
-            item = self.pending_items.pop()
-            try:
-                item.item()
-            except ItemNotCachedError:
-                # In some very subtle case, items are removed and freed from
-                # the playlist and the cache, before validation even starts,
-                # causes, freed items remain in pending_items.
-                # Simply ignore these items here.
-                continue
+        try:
+            while len(self.pending_items) > 0:
+                item = self.pending_items.pop()
+                try:
+                    item.item()
+                except ItemNotCachedError:
+                    # In some very subtle case, items are removed and freed from
+                    # the playlist and the cache, before validation even starts,
+                    # causes, freed items remain in pending_items.
+                    # Simply ignore these items here.
+                    continue
 
-            self.log.debug(f"playlist: validating {item.format_debug_string()}")
-            ver = item.version
+                self.log.debug(f"playlist: validating {item.format_debug_string()}")
+                ver = item.version
 
-            try:
-                item.validate()
-            except ValidationFailedError as e:
-                self.log.debug("playlist: validating failed.")
-                if e.msg:
-                    self.send_channel_msg(e.msg)
-                self.remove_by_id(item.id)
-                self.cache.free_and_delete(item.id)
-                continue
+                try:
+                    item.validate()
+                except ValidationFailedError as e:
+                    self.log.debug("playlist: validating failed.")
+                    if e.msg:
+                        self.send_channel_msg(e.msg)
+                    self.remove_by_id(item.id)
+                    self.cache.free_and_delete(item.id)
+                    continue
+                except Exception:
+                    # Remote metadata parsers must not permanently kill the
+                    # validation worker or leave its lock held.  Drop the bad
+                    # item and keep serving subsequent playlist additions.
+                    self.log.exception("playlist: unexpected validation failure")
+                    self.remove_by_id(item.id)
+                    self.cache.free_and_delete(item.id)
+                    continue
 
-            if item.version > ver:
-                self.version += 1
+                if item.version > ver:
+                    self.version += 1
 
-        self.log.debug("playlist: validating finished.")
-        self.validating_thread_lock.release()
+            self.log.debug("playlist: validating finished.")
+        finally:
+            self.validating_thread_lock.release()
 
 
 class OneshotPlaylist(BasePlaylist):

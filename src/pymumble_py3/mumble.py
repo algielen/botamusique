@@ -1165,5 +1165,6 @@ class Mumble(threading.Thread):
     def stop(self) -> None:
         self.reconnect = None
         self.exit = True
+        self.callbacks.shutdown()
         if self.control_socket is not None:
             self.control_socket.close()
