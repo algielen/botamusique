@@ -17,6 +17,7 @@ from PIL import Image
 from botamusique import util
 from botamusique.constants import tr_cli as tr
 from botamusique.database import SettingsDatabase
+from botamusique.image_policy import ArtworkRejected, open_image, read_response_limited
 from botamusique.media.item import (
     BaseItem,
     PreparationFailedError,
@@ -605,16 +606,26 @@ class URLItem(BaseItem):
         return True
 
     def _read_thumbnail_from_url(self, url: str | None) -> None:
-        """Fetch the thumbnail of a live stream (nothing is downloaded)."""
+        """Fetch a thumbnail within URL and image decoding budgets."""
         if not url:
             return
+        response = None
         try:
-            response = requests.get(url, timeout=10)
-            im = Image.open(BytesIO(response.content))
+            response = request_with_policy(
+                "get", url, self.config, self.settings_db, timeout=10,
+                stream=True, request_get=requests.get,
+            )
+            im = open_image(read_response_limited(response))
             self.thumbnail = self._prepare_thumbnail(im)
+            im.close()
+        except ArtworkRejected as error:
+            self.log.warning("url: artwork rejected for %s: %s", url, error)
         except Exception:
             # The thumbnail is nice-to-have: never break playback for it.
             self.log.debug("url: could not fetch thumbnail %s", url)
+        finally:
+            if response is not None:
+                response.close()
 
     @staticmethod
     def _is_drm_error(error: Exception) -> bool:
@@ -721,8 +732,15 @@ class URLItem(BaseItem):
 
     def _read_thumbnail_from_file(self, path_thumbnail: str) -> None:
         if os.path.isfile(path_thumbnail):
-            im = Image.open(path_thumbnail)
-            self.thumbnail = self._prepare_thumbnail(im)
+            try:
+                with open(path_thumbnail, "rb") as source:
+                    im = open_image(source)
+                self.thumbnail = self._prepare_thumbnail(im)
+                im.close()
+            except ArtworkRejected as error:
+                self.log.warning("url: artwork rejected for %s: %s", path_thumbnail, error)
+            except Exception:
+                self.log.debug("url: could not read thumbnail %s", path_thumbnail)
 
     def _prepare_thumbnail(self, im: Image.Image) -> str:
         im.thumbnail((100, 100), Image.Resampling.LANCZOS)

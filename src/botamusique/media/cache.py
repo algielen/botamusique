@@ -102,7 +102,9 @@ class MusicCache(dict):
                     self.settings_db,
                 )
             case 'radio':
-                self[id] = RadioItem(kwargs['url'], kwargs.get('name', ''))
+                self[id] = RadioItem(
+                    kwargs['url'], kwargs.get('name', ''), self.config, self.settings_db
+                )
             case _:
                 raise ValueError(f"Unknown item type: {item_type}")
 
@@ -137,7 +139,7 @@ class MusicCache(dict):
             case 'url_from_playlist':
                 return PlaylistURLItem.from_dict(d, self.tmp_folder, self.config, self.settings_db)
             case 'radio':
-                return RadioItem.from_dict(d)
+                return RadioItem.from_dict(d, self.config, self.settings_db)
             case _:
                 raise ValueError(f"Unknown item type: {d['type']}")
 
