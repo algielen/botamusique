@@ -1,5 +1,4 @@
 import logging
-import os
 import threading
 from configparser import ConfigParser
 from typing import Any
@@ -13,26 +12,11 @@ from botamusique.media.item import BaseItem
 from botamusique.media.radio import RadioItem
 from botamusique.media.url import URLItem
 from botamusique.media.url_from_playlist import PlaylistURLItem
+from botamusique.util import solve_filepath
 
 
 class ItemNotCachedError(Exception):
     pass
-
-
-def solve_filepath(path: str) -> str:
-    if not path:
-        return ''
-
-    # isabs (not path[0] == '/'): Windows drive-letter (C:\...) and UNC
-    # paths are absolute too; treating them as relative joined them onto the
-    # module directory and sent downloads to a mangled path.
-    if os.path.isabs(path):
-        return path
-    elif os.path.exists(path):
-        return path
-    else:
-        mydir = os.path.dirname(os.path.realpath(__file__))
-        return mydir + '/' + path
 
 
 class MusicCache(dict):
@@ -237,7 +221,12 @@ class MusicCache(dict):
         wrappers = []
         for item in items:
             if item:
-                wrappers.append(self.get_cached_wrapper(item, user))
+                # get_cached_wrapper's annotation includes None for falsy
+                # items; the guard above makes that unreachable here, but
+                # keep the check so the declared return type holds.
+                wrapper = self.get_cached_wrapper(item, user)
+                if wrapper is not None:
+                    wrappers.append(wrapper)
         return wrappers
 
     def get_cached_wrapper_from_scrap(self, **kwargs: Any) -> 'CachedItemWrapper':
@@ -256,7 +245,11 @@ class MusicCache(dict):
         items = []
         for dict_from_db in dicts_from_db:
             if dict_from_db:
-                items.append(self.get_cached_wrapper_from_dict(dict_from_db, user))
+                # dict_to_item raises on unknown types rather than returning
+                # None, so this is defensive; keeps the declared type honest.
+                wrapper = self.get_cached_wrapper_from_dict(dict_from_db, user)
+                if wrapper is not None:
+                    items.append(wrapper)
         return items
 
     def get_cached_wrapper_by_id(self, id: str, user: str) -> 'CachedItemWrapper | None':

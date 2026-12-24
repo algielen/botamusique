@@ -81,7 +81,7 @@ def test_chat_templates_escape_unescaped_call_site_values():
 
     item = PlaylistURLItem("https://evil.example/<img src=x onerror=alert(1)>",
                             '<script>alert(1)</script>', "https://p.example/",
-                            "pl<aylist>", "tmp", None, None)
+                            "pl<aylist>", "tmp", None, None)  # ty: ignore[invalid-argument-type] -- config/settings_db unused by format_song_string
     item.title = '<b>title</b>'
     out = item.format_song_string('us<er')
     assert '<img' not in out and '<script>' not in out and '<b>title</b>' not in out

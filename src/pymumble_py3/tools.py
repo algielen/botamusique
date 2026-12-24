@@ -14,7 +14,7 @@ class VarInt:
 
     def encode(self) -> bytes:
         """Encode an integer in the VarInt format, returning a binary string"""
-        result = bytearray()
+        result = b""
         value = abs(self.value)
 
         if self.value < 0:
@@ -111,7 +111,7 @@ def tohex(buffer: bytes) -> str:
     cpt2 = 0
 
     for byte in buffer:
-        result += hex(ord(byte))[2:].zfill(2)
+        result += f"{byte:02x}"
         cpt1 += 1
 
         if cpt1 >= 4:

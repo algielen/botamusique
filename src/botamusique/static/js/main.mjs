@@ -1033,20 +1033,32 @@ let playhead_dragging = false;
 
 function updatePlayerPlayhead(playhead) {
   if (!currentPlayingItem || playhead_dragging) return;
-  if (currentPlayingItem.duration !== 0 || currentPlayingItem.duration < playhead) {
-    playerBar.classList.remove('progress-bar-animated');
-    clearInterval(playhead_timer);
-    player_playhead_position = playhead;
-    setProgressBar(playerBar, player_playhead_position / currentPlayingItem.duration, secondsToStr(player_playhead_position));
+  const duration = currentPlayingItem.duration;
+  clearInterval(playhead_timer);
+  player_playhead_position = playhead;
+  if (!duration || duration <= 0) {
+    // Live/radio stream: no seekable duration, so never compute a ratio
+    // (playhead / 0 = Infinity, which produces invalid CSS and ARIA values).
+    // Show the animated "live" bar with the elapsed time as text instead,
+    // ticking locally between the 3 s server polls like the ratio branch.
+    playerBar.classList.toggle('progress-bar-animated', playing);
+    setProgressBar(playerBar, 1, secondsToStr(playhead));
     if (playing) {
       playhead_timer = setInterval(() => {
         player_playhead_position += 0.3;
-        setProgressBar(playerBar, player_playhead_position / currentPlayingItem.duration, secondsToStr(player_playhead_position));
+        setProgressBar(playerBar, 1, secondsToStr(player_playhead_position));
       }, 300);
     }
-  } else {
-    playerBar.classList.toggle('progress-bar-animated', playing);
-    setProgressBar(playerBar, 1);
+    return;
+  }
+  // Regular item with a known duration: deterministic progress bar.
+  playerBar.classList.remove('progress-bar-animated');
+  setProgressBar(playerBar, player_playhead_position / duration, secondsToStr(player_playhead_position));
+  if (playing) {
+    playhead_timer = setInterval(() => {
+      player_playhead_position += 0.3;
+      setProgressBar(playerBar, player_playhead_position / duration, secondsToStr(player_playhead_position));
+    }, 300);
   }
 }
 

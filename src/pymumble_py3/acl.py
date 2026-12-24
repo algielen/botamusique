@@ -16,7 +16,7 @@ class ACL(dict):
         self.acls = {}
         self.lock = Lock()
 
-    def update(self, message):
+    def update(self, message):  # ty: ignore[incompatible-method-override] -- protocol-message update, intentionally shadows MutableMapping.update
         self.lock.acquire()
         self.inherit_acls = bool(message.inherit_acls)
         for msg_group in message.groups:
@@ -90,7 +90,7 @@ class ChanGroup(dict):
         self.remove = []
         self.inherited_members = []
 
-    def update(self, message):
+    def update(self, message):  # ty: ignore[incompatible-method-override] -- protocol-message update, intentionally shadows MutableMapping.update
         """Update a ACL information, based on the incoming message"""
         self.name = str(message.name)
 
@@ -125,7 +125,7 @@ class ChanACL(dict):
         self.grant = None
         self.deny = None
 
-    def update(self, message):
+    def update(self, message):  # ty: ignore[incompatible-method-override] -- protocol-message update, intentionally shadows MutableMapping.update
         """Update a ACL information, based on the incoming message"""
         if message.HasField('apply_here'):
             self.apply_here = bool(message.apply_here)

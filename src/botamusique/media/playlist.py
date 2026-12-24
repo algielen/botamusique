@@ -40,6 +40,13 @@ def get_playlist(mode: str, cache: MusicCache, settings_db: SettingsDatabase, mu
 
 
 class BasePlaylist(list):
+    """Playlist with a current_index pointer.
+
+    Several methods intentionally deviate from the list API (narrower
+    parameter types, return values, index-based remove() instead of
+    value-based): callers rely on those deviations, so the overrides carry
+    ty: ignore markers instead of being "fixed" to match list's signatures.
+    """
     def __init__(self, cache: MusicCache, settings_db: SettingsDatabase, music_db: MusicDatabase, config: ConfigParser, send_channel_msg: SendMsgCallback | None = None) -> None:
         super().__init__()
         self.cache = cache
@@ -66,7 +73,7 @@ class BasePlaylist(list):
 
         return self
 
-    def append(self, item: CachedItemWrapper) -> CachedItemWrapper:
+    def append(self, item: CachedItemWrapper) -> CachedItemWrapper:  # ty: ignore[incompatible-method-override]
         with self.playlist_lock:
             self.version += 1
             super().append(item)
@@ -76,7 +83,7 @@ class BasePlaylist(list):
 
         return item
 
-    def insert(self, index: int, item: CachedItemWrapper) -> CachedItemWrapper:
+    def insert(self, index: int, item: CachedItemWrapper) -> CachedItemWrapper:  # ty: ignore[incompatible-method-override]
         with self.playlist_lock:
             self.version += 1
             if index == -1:
@@ -93,7 +100,7 @@ class BasePlaylist(list):
 
         return item
 
-    def extend(self, items: list[CachedItemWrapper]) -> list[CachedItemWrapper]:
+    def extend(self, items: list[CachedItemWrapper]) -> list[CachedItemWrapper]:  # ty: ignore[incompatible-method-override]
         with self.playlist_lock:
             self.version += 1
             super().extend(items)
@@ -125,10 +132,10 @@ class BasePlaylist(list):
                     return index
         return None
 
-    def __delitem__(self, key: int) -> CachedItemWrapper | None:
+    def __delitem__(self, key: int) -> CachedItemWrapper | None:  # ty: ignore[incompatible-method-override]
         return self.remove(key)
 
-    def remove(self, index: int) -> CachedItemWrapper | None:
+    def remove(self, index: int) -> CachedItemWrapper | None:  # ty: ignore[incompatible-method-override] -- index-based, not list's value-based remove
         with self.playlist_lock:
             self.version += 1
             if index > len(self) - 1:
@@ -137,7 +144,12 @@ class BasePlaylist(list):
             removed = self[index]
             super().__delitem__(index)
 
-            if self.current_index > index:
+            if self.current_index >= index:
+                # Step back when the removed item was the current one (or
+                # before it): the item that took the removed one's place now
+                # sits at `index`, and stepping back makes the next next()
+                # call land on it instead of skipping it. current_index may
+                # become -1 ("before start"), which every next() handles.
                 self.current_index -= 1
 
         # reference counter
@@ -259,7 +271,8 @@ class BasePlaylist(list):
                 item.validate()
             except ValidationFailedError as e:
                 self.log.debug("playlist: validating failed.")
-                self.send_channel_msg(e.msg)
+                if e.msg:
+                    self.send_channel_msg(e.msg)
                 self.remove_by_id(item.id)
                 self.cache.free_and_delete(item.id)
                 continue
@@ -304,9 +317,15 @@ class OneshotPlaylist(BasePlaylist):
                 self.version += 1
 
                 if self.current_index != -1:
+                    # Consume the finished item. This routes through
+                    # BasePlaylist.remove(), which steps current_index back
+                    # (the finished item was the current one); the new head
+                    # becomes current again below.
                     super().__delitem__(self.current_index)
                     if len(self) == 0:
+                        self.current_index = -1
                         return None
+                    self.current_index = 0
                 else:
                     self.current_index = 0
 
@@ -401,14 +420,18 @@ class AutoPlaylist(OneshotPlaylist):
                                                      Condition().and_like('tags', "%don't autoplay,%")))
 
         if dicts:
-            _list = [self.cache.get_cached_wrapper_from_dict(_dict, "AutoPlay") for _dict in dicts]
+            _list = []
+            for _dict in dicts:
+                wrapper = self.cache.get_cached_wrapper_from_dict(_dict, "AutoPlay")
+                if wrapper is not None:
+                    _list.append(wrapper)
             self.from_list(_list, -1)
 
     def clear(self) -> None:
         super().clear()
         self.refresh()
 
-    def next(self) -> CachedItemWrapper | bool:
+    def next(self) -> CachedItemWrapper | None:
         if len(self) == 0:
             self.refresh()
         return super().next()

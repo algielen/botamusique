@@ -64,6 +64,9 @@ class SoundQueue:
                 calculated_time = self.start_time
             else:
                 # calculating position in current sequence
+                # start_time and start_sequence are assigned together in the
+                # branch above; a truthy start_sequence implies start_time is set.
+                assert self.start_time is not None
                 calculated_time = (
                     self.start_time
                     + (sequence - self.start_sequence) * PYMUMBLE_SEQUENCE_DURATION

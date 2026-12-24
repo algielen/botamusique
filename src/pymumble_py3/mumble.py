@@ -9,7 +9,7 @@ import struct
 import sys
 import threading
 import time
-from typing import Any
+from typing import Any, TypedDict
 
 import pymumble_py3.blobs as blobs
 import pymumble_py3.callbacks as callbacks
@@ -85,6 +85,18 @@ from pymumble_py3.pymumble_constants import (
     PYMUMBLE_READ_BUFFER_SIZE,
     PYMUMBLE_VERSION_STRING,
 )
+
+
+class PingStats(TypedDict):
+    """Keepalive statistics. Typed per key: a plain dict literal widens all
+    values through the numeric tower (int → float), which made the int fields
+    (nb, timestamps) look like floats to type checkers."""
+
+    last_rcv: int
+    time_send: int
+    nb: int
+    avg: float
+    var: float
 
 
 def _wrap_socket(
@@ -289,7 +301,7 @@ class Mumble(threading.Thread):
         )  # manage commands sent between the main and the mumble threads
 
         self.receive_buffer = bytes()  # initialize the control connection input buffer
-        self.ping_stats = {
+        self.ping_stats: PingStats = {
             "last_rcv": 0,
             "time_send": 0,
             "nb": 0,
@@ -485,6 +497,13 @@ class Mumble(threading.Thread):
                 if self.sound_output:
                     self.sound_output.send_audio()  # send outgoing audio if available
 
+            # Invariant: loop() is only entered after a successful connect()
+            # (run() performs init_connection() -> connect() -> loop() in a
+            # single thread, and every control_socket = None assignment lives
+            # in a connect() failure path that also sets connected = FAILED,
+            # which exits the loop). Verified against a live server including
+            # a forced disconnect/reconnect cycle (tmp/verify_h2.py).
+            assert self.control_socket is not None
             (rlist, wlist, xlist) = select.select(
                 [self.control_socket], [], [self.control_socket], self.loop_rate
             )  # wait for a socket activity

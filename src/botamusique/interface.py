@@ -179,7 +179,10 @@ class WebInterface:
         )
         # Translations may contain intentional markup (e.g. <br />); like the
         # templates themselves, the shipped lang files are trusted input.
-        self.app.jinja_env.globals["tr"] = lambda key, *a, **kw: Markup(
+        # Annotated as dict[str, Any]: ty infers jinja_env.globals' value type
+        # from Jinja's built-in globals, which would reject our own entries.
+        jinja_globals: dict[str, Any] = self.app.jinja_env.globals
+        jinja_globals["tr"] = lambda key, *a, **kw: Markup(
             tr_web(key, *a, **kw)
         )
         self._register_routes()
@@ -327,12 +330,15 @@ class WebInterface:
                 if item.artist:
                     artist = item.artist
                 duration = item.duration
-            elif isinstance(item, URLItem):
-                path = item.url
-                duration = item.duration
             elif isinstance(item, PlaylistURLItem):
+                # Must be checked before URLItem: PlaylistURLItem subclasses
+                # URLItem, so the URLItem branch would otherwise swallow it
+                # (and the playlist title would never be shown as artist).
                 path = item.url
                 artist = item.playlist_title
+                duration = item.duration
+            elif isinstance(item, URLItem):
+                path = item.url
                 duration = item.duration
             elif isinstance(item, RadioItem):
                 path = item.url
@@ -496,18 +502,11 @@ class WebInterface:
                     index = int(payload["delete_music"])
 
                     if index == self.bot.playlist.current_index:
+                        # remove() steps current_index back itself; interrupt
+                        # so the bot advances to the displaced item.
                         self.bot.playlist.remove(index)
-
-                        if index < len(self.bot.playlist):
-                            if not self.bot.is_pause:
-                                self.bot.interrupt()
-                                self.bot.playlist.current_index -= 1
-                                # then the bot will move to next item
-
-                        else:  # if item deleted is the last item of the queue
-                            self.bot.playlist.current_index -= 1
-                            if not self.bot.is_pause:
-                                self.bot.interrupt()
+                        if not self.bot.is_pause:
+                            self.bot.interrupt()
                     else:
                         self.bot.playlist.remove(index)
 
@@ -950,7 +949,10 @@ class WebInterface:
                 with store.open(relative, create=True) as output:
                     try:
                         # Hard cap on the streamed bytes: Content-Length may lie.
-                        file.stream = _CappedStream(file.stream, max_bytes)
+                        # _CappedStream duck-types the read() that
+                        # FileStorage.save() uses (shutil.copyfileobj); the cast
+                        # documents that for the type checker.
+                        file.stream = cast(Any, _CappedStream(file.stream, max_bytes))
                         file.save(output)
                     except BaseException:
                         output.close()

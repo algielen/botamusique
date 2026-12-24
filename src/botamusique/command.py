@@ -11,15 +11,16 @@ from typing import Any
 import regex
 from pyradios import RadioBrowser
 
-import pymumble_py3 as pymumble
-from botamusique import media, util
+from botamusique import util
 from botamusique.constants import commands
 from botamusique.constants import tr_cli as tr
 from botamusique.database import Condition, MusicDatabase, SettingsDatabase
 from botamusique.localfiles import LocalFiles, UnsafePath, is_safe_dir
+from botamusique.media import playlist
 from botamusique.media.cache import CachedItemWrapper
 from botamusique.media.url_from_playlist import get_playlist_info
 from botamusique.mumbleBot import MumbleBot
+from pymumble_py3 import pymumble_constants
 
 log = logging.getLogger("bot")
 
@@ -612,15 +613,14 @@ def cmd_play_playlist(
         log.debug(f"cmd: fetching media info from playlist url {url}")
         items = get_playlist_info(url, bot.config, start_index=offset, user=user)
         if items:
-            bot.playlist.extend(
-                list(
-                    map(
-                        lambda item: bot.cache.get_cached_wrapper_from_scrap(**item),
-                        items,
-                    )
+            wrappers = list(
+                map(
+                    lambda item: bot.cache.get_cached_wrapper_from_scrap(**item),
+                    items,
                 )
             )
-            for music in items:
+            bot.playlist.extend(wrappers)
+            for music in wrappers:
                 log.info("cmd: add to playlist: " + music.format_debug_string())
         else:
             bot.send_msg(tr("playlist_fetching_failed"), text)
@@ -767,7 +767,7 @@ def cmd_rb_play(
             bot.send_msg(msg, text)
 
 
-yt_last_result = []
+yt_last_result: list[list[str]] = []  # rows from util.youtube_search(): [url, title, uploader]
 yt_last_page = 0  # TODO: if we keep adding global variables, we need to consider sealing all commands up into classes.
 
 
@@ -822,7 +822,7 @@ def cmd_yt_search(
 
 
 def _yt_format_result(
-    results: list[tuple[str, str, str]], start: int, count: int
+    results: list[list[str]], start: int, count: int
 ) -> str:
     msg = '<table><tr><th width="10%">Index</th><th>Title</th><th width="20%">Uploader</th></tr>'
     for index, item in enumerate(results[start : start + count]):
@@ -984,7 +984,7 @@ def cmd_ducking(
         bot.is_ducking = True
         bot.db.set("bot", "ducking", True)
         bot.mumble.callbacks.set_callback(
-            pymumble.pymumble_constants.PYMUMBLE_CLBK_SOUNDRECEIVED,
+            pymumble_constants.PYMUMBLE_CLBK_SOUNDRECEIVED,
             bot.ducking_sound_received,
         )
         bot.mumble.set_receive_sound(True)
@@ -1097,18 +1097,11 @@ def cmd_remove(
             bot.send_msg(tr("removing_item", item=escape(removed.format_title())), text)
             log.info("cmd: delete from playlist: " + removed.format_debug_string())
 
+            # remove() steps current_index back itself; interrupt so the bot
+            # advances to the item that took the removed one's place.
             bot.playlist.remove(index)
-
-            if index < len(bot.playlist):
-                if not bot.is_pause:
-                    bot.interrupt()
-                    bot.playlist.current_index -= 1
-                    # then the bot will move to next item
-
-            else:  # if item deleted is the last item of the queue
-                bot.playlist.current_index -= 1
-                if not bot.is_pause:
-                    bot.interrupt()
+            if not bot.is_pause:
+                bot.interrupt()
         else:
             bot.playlist.remove(index)
 
@@ -1126,7 +1119,7 @@ class _RegexTimeout(Exception):
 
 def _compile_user_pattern(
     bot: MumbleBot, text: Any, parameter: str
-) -> regex.Pattern | None:
+) -> regex.Pattern | None:  # ty: ignore[invalid-type-form] -- the regex package ships no type stubs (no py.typed)
     """Compile the user-supplied filter. Interpreted as regex only when
     allow_user_regex is enabled; otherwise matched as a literal substring."""
     if not parameter:
@@ -1143,7 +1136,7 @@ def _compile_user_pattern(
         raise _PatternRejected
 
 
-def _user_search(pattern: regex.Pattern, text: str) -> regex.Match | None:
+def _user_search(pattern: regex.Pattern, text: str) -> regex.Match | None:  # ty: ignore[invalid-type-form] -- the regex package ships no type stubs (no py.typed)
     """pattern.search with a hard timeout so a catastrophic user pattern
     cannot block the bot; raises _RegexTimeout on timeout."""
     try:
@@ -1408,7 +1401,7 @@ def cmd_mode(
         bot.send_msg(tr("unknown_mode", mode=escape(parameter)), text)
     else:
         bot.db.set("playlist", "playback_mode", parameter)
-        bot.playlist = media.playlist.get_playlist(
+        bot.playlist = playlist.get_playlist(
             parameter,
             bot.cache,
             bot.db,
