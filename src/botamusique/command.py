@@ -12,6 +12,11 @@ import regex
 from pyradios import RadioBrowser
 
 from botamusique import util
+from botamusique.accounts import (
+    ensure_account,
+    find_login_account,
+    revoke_account_tokens,
+)
 from botamusique.constants import commands
 from botamusique.constants import tr_cli as tr
 from botamusique.database import Condition, MusicDatabase, SettingsDatabase
@@ -255,11 +260,17 @@ def cmd_user_ban(
     global log
 
     if parameter:
-        bot.db.set("user_ban", parameter, None)
-        bot.send_msg(tr("user_ban_success", user=escape(parameter)), text)
+        target = bot.identity_from_name(parameter)
+        if target is None or not target.key:
+            bot.send_msg(tr("bad_parameter", command=command), text)
+            return
+        bot.db.set("user_ban", target.key, None)
+        bot.send_msg(
+            tr("user_ban_success", user=escape(target.name or target.key)), text
+        )
     else:
         ban_list = "<ul>"
-        for i in bot.db.items("url_ban"):
+        for i in bot.db.items("user_ban"):
             ban_list += "<li>" + escape(i[0]) + "</li>"
         ban_list += "</ul>"
         bot.send_msg(tr("user_ban_list", list=ban_list), text)
@@ -270,9 +281,26 @@ def cmd_user_unban(
 ) -> None:
     global log
 
-    if parameter and bot.db.has_option("user_ban", parameter):
-        bot.db.remove_option("user_ban", parameter)
+    if not parameter:
+        bot.send_msg(tr("bad_parameter", command=command), text)
+        return
+    target = bot.identity_from_name(parameter)
+    keys = {target.key} if target is not None and target.key else set()
+    # Also remove a legacy row when the administrator uses its display name.
+    for row in bot.db.items("user_ban"):
+        if not isinstance(row, (list, tuple)) or not isinstance(row[0], str):
+            continue
+        entry = row[0]
+        if entry == parameter or (
+            target is not None and entry.casefold() == target.name.casefold()
+        ):
+            keys.add(entry)
+    for key in keys:
+        bot.db.remove_option("user_ban", key)
+    if keys:
         bot.send_msg(tr("user_unban_success", user=escape(parameter)), text)
+    else:
+        bot.send_msg(tr("bad_parameter", command=command), text)
 
 
 def cmd_url_ban(
@@ -845,7 +873,7 @@ def cmd_help(
 ) -> None:
     global log
     bot.send_msg(tr("help"), text)
-    if bot.is_admin(user):
+    if bot.is_admin(user, text):
         bot.send_msg(tr("admin_help"), text)
 
 
@@ -1741,7 +1769,9 @@ def cmd_delete_from_library(
 ) -> None:
     global song_shortlist, log
 
-    if not bot.config.getboolean("bot", "delete_allowed"):
+    # Deletion is destructive and is intentionally admin-only.  The legacy
+    # delete_allowed flag must not turn a display-name login into permission.
+    if not bot.is_admin(user, text):
         bot.mumble.users[text.actor].send_text_message(tr("not_admin"))
         return
 
@@ -1812,7 +1842,7 @@ def cmd_drop_database(
 ) -> None:
     global log
 
-    if bot.is_admin(user):
+    if bot.is_admin(user, text):
         bot.db.drop_table()
         bot.db = SettingsDatabase(bot.settings_db_path)
         bot.music_db.drop_table()
@@ -1827,7 +1857,7 @@ def cmd_refresh_cache(
     bot: MumbleBot, user: str, text: Any, command: str, parameter: str
 ) -> None:
     global log
-    if bot.is_admin(user):
+    if bot.is_admin(user, text):
         bot.cache.build_dir_cache()
         log.info("command: Local file cache refreshed.")
         bot.send_msg(tr("cache_refreshed"), text)
@@ -1835,48 +1865,48 @@ def cmd_refresh_cache(
         bot.mumble.users[text.actor].send_text_message(tr("not_admin"))
 
 
+def _registered_requester(bot: MumbleBot, text: Any):
+    """Return a registered requester, or None after rejecting the request."""
+    identity = bot.identity_from_text(text)
+    if not identity.registered or not identity.key:
+        bot.send_msg(tr("web_access_needs_registration"), text)
+        return None
+    return identity
+
+
 def cmd_web_access(
     bot: MumbleBot, user: str, text: Any, command: str, parameter: str
 ) -> None:
     auth_method = bot.config.get("webinterface", "auth_method")
+    access_address = bot.config.get("webinterface", "access_address")
 
     if auth_method == "token":
-        # Only hand out an access token to users with a registered account on
-        # the Mumble server. Unregistered guests can pick any name, so issuing
-        # them a token would let anyone who can join the server gain web access.
-        if bot.config.getboolean(
-            "webinterface", "web_access_requires_registration", fallback=True
-        ):
-            requester = (
-                bot.mumble.users.get(text.actor, None)
-            )
-            if requester is None or requester.get_property("user_id") is None:
-                bot.send_msg(tr("web_access_needs_registration"), text)
-                return
-
-        user_info = bot.db.get("user", user, fallback="{}")
-        user_dict = json.loads(user_info)
-        if "token" in user_dict:
-            # Stored value is the hash; this revokes the user's previous token.
-            bot.db.remove_option("web_token", user_dict["token"])
+        # Registration is mandatory for token issuance, even if an old config
+        # file explicitly disabled the legacy registration option.
+        identity = _registered_requester(bot, text)
+        if identity is None:
+            return
+        try:
+            account_key, user_dict = ensure_account(bot.db, identity)
+        except ValueError:
+            bot.send_msg(tr("bad_parameter", command=command), text)
+            return
+        revoke_account_tokens(bot.db, account_key)
 
         token = secrets.token_urlsafe(16)
         token_hash = util.hash_token(token)
-        # Only the hash is persisted; the plaintext token lives only in the URL
-        # we hand back to the user below.
+        # Only the hash is persisted.  The plaintext token is sent in a private
+        # Mumble message, never embedded in a URL, history entry, or referrer.
         user_dict["token"] = token_hash
         user_dict["token_created"] = str(datetime.datetime.now())
         user_dict["last_ip"] = ""
-        bot.db.set("web_token", token_hash, user)
-        bot.db.set("user", user, json.dumps(user_dict))
+        bot.db.set("web_token", token_hash, account_key)
+        bot.db.set("user", account_key, json.dumps(user_dict))
+        bot.send_msg(tr("web_access_token", token=escape(token)), text)
 
-        access_address = (
-            bot.config.get("webinterface", "access_address") + "/?token=" + token
-        )
-    else:
-        access_address = bot.config.get("webinterface", "access_address")
-
-    bot.send_msg(tr("webpage_address", address=access_address), text)
+    # The address never contains credentials.  Users submit the token through
+    # the POST form (or use an Authorization: Bearer header for API clients).
+    bot.send_msg(tr("webpage_address", address=escape(access_address, quote=True)), text)
 
 
 def cmd_user_password(
@@ -1886,11 +1916,18 @@ def cmd_user_password(
         bot.send_msg(tr("bad_parameter", command=command), text)
         return
 
-    user_info = bot.db.get("user", user, fallback="{}")
-    user_dict = json.loads(user_info)
+    identity = _registered_requester(bot, text)
+    if identity is None:
+        return
+    try:
+        account_key, user_dict = ensure_account(bot.db, identity)
+    except ValueError:
+        bot.send_msg(tr("bad_parameter", command=command), text)
+        return
+    # Changing the password also revokes tokens and sessions minted from them.
+    revoke_account_tokens(bot.db, account_key)
     user_dict["password"], user_dict["salt"] = util.get_salted_password_hash(parameter)
-
-    bot.db.set("user", user, json.dumps(user_dict))
+    bot.db.set("user", account_key, json.dumps(user_dict))
 
     bot.send_msg(tr("user_password_set"), text)
 
@@ -1906,8 +1943,10 @@ def cmd_web_user_add(
 
     if auth_method == "password":
         web_users = json.loads(bot.db.get("privilege", "web_access", fallback="[]"))
-        if parameter not in web_users:
-            web_users.append(parameter)
+        account_key, _ = find_login_account(bot.db, parameter)
+        account = account_key or parameter
+        if account not in web_users:
+            web_users.append(account)
         bot.db.set("privilege", "web_access", json.dumps(web_users))
         bot.send_msg(tr("web_user_list", users=", ".join(web_users)), text)
     else:
@@ -1925,8 +1964,9 @@ def cmd_web_user_remove(
 
     if auth_method == "password":
         web_users = json.loads(bot.db.get("privilege", "web_access", fallback="[]"))
-        if parameter in web_users:
-            web_users.remove(parameter)
+        account_key, _ = find_login_account(bot.db, parameter)
+        accounts = {parameter, account_key} if account_key else {parameter}
+        web_users = [user for user in web_users if user not in accounts]
         bot.db.set("privilege", "web_access", json.dumps(web_users))
         bot.send_msg(tr("web_user_list", users=", ".join(web_users)), text)
     else:
