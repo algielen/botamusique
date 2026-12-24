@@ -107,9 +107,8 @@ def test_windows_pins_parent_and_file_against_replacement(tmp_path):
     store = LocalFiles(tmp_path)
     with store.open('folder/song.mp3', create=True) as output:
         output.write(b'music')
-    with store.parent('folder/song.mp3'):
-        with pytest.raises(OSError):
-            (tmp_path / 'folder').rename(tmp_path / 'moved')
+    with store.parent('folder/song.mp3'), pytest.raises(OSError):
+        (tmp_path / 'folder').rename(tmp_path / 'moved')
     with store.open('folder/song.mp3'):
         with pytest.raises(OSError):
             (tmp_path / 'folder').rename(tmp_path / 'moved')
@@ -198,7 +197,6 @@ def test_delete_detects_leaf_replaced_between_open_and_unlink(tmp_path, monkeypa
     store = LocalFiles(tmp_path)
     with store.open('song.mp3', create=True) as output:
         output.write(b'music')
-    original_open = os.open
     original_unlink = os.unlink
 
     def racing_unlink(path, *args, **kwargs):

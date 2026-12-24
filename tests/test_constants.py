@@ -1,7 +1,8 @@
 """Tests for the translation system in constants.py."""
 import pytest
+
 from botamusique import constants
-from botamusique.constants import load_lang, tr_cli, tr_web, _tr
+from botamusique.constants import _tr, load_lang, tr_cli, tr_web
 
 
 @pytest.fixture(autouse=True)

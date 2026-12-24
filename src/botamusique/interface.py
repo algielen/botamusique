@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 
+import contextlib
 import ipaddress
 import json
 import logging
@@ -10,9 +11,9 @@ import tempfile
 import time
 import uuid
 import zipfile
-from collections.abc import Iterable, MutableMapping
+from collections.abc import Callable, Iterable, MutableMapping
 from pathlib import Path
-from typing import Any, Callable, cast
+from typing import Any, cast
 
 from flask import (
     Blueprint,
@@ -31,7 +32,6 @@ from werkzeug.wrappers import Response as WerkzeugResponse
 
 from botamusique import util
 from botamusique.constants import tr_web
-from botamusique.web_auth import WebAuthenticator, current_user
 from botamusique.database import Condition
 from botamusique.localfiles import (
     LocalFiles,
@@ -46,6 +46,7 @@ from botamusique.media.radio import RadioItem
 from botamusique.media.url import URLItem
 from botamusique.media.url_from_playlist import PlaylistURLItem
 from botamusique.mumbleBot import MumbleBot
+from botamusique.web_auth import WebAuthenticator, current_user
 
 
 class _UploadTooLarge(Exception):
@@ -68,7 +69,7 @@ class _CappedStream:
         return chunk
 
 
-class ReverseProxied(object):
+class ReverseProxied:
     """Wrap the application in this middleware and configure the
     front-end server to add these headers, to let you quietly bind
     this to a URL other than / and to an HTTP scheme that is
@@ -409,8 +410,7 @@ class WebInterface:
         )
         if payload:
             log.debug(
-                "web: Post request from %s (user: %s): %s"
-                % (request.remote_addr, current_user(), str(payload))
+                f"web: Post request from {request.remote_addr} (user: {current_user()}): {payload!s}"
             )
 
             if "add_item_at_once" in payload:
@@ -648,8 +648,7 @@ class WebInterface:
                         "bot", "volume", str(self.bot.volume_helper.plain_volume_set)
                     )
                     log.info(
-                        "web: volume up to %d"
-                        % (self.bot.volume_helper.plain_volume_set * 100)
+                        f"web: volume up to {int(self.bot.volume_helper.plain_volume_set * 100)}"
                     )
                 elif action == "volume_down":
                     if self.bot.volume_helper.plain_volume_set - 0.03 > 0:
@@ -662,32 +661,29 @@ class WebInterface:
                         "bot", "volume", str(self.bot.volume_helper.plain_volume_set)
                     )
                     log.info(
-                        "web: volume down to %d"
-                        % (self.bot.volume_helper.plain_volume_set * 100)
+                        f"web: volume down to {int(self.bot.volume_helper.plain_volume_set * 100)}"
                     )
-                elif action == "volume_set_value":
-                    if "new_volume" in payload:
-                        try:
-                            new_volume = float(payload["new_volume"])
-                        except ValueError, TypeError:
-                            abort(400)
-                        if new_volume > 1:
-                            self.bot.volume_helper.set_volume(1.0)
-                        elif new_volume < 0:
-                            self.bot.volume_helper.set_volume(0)
-                        else:
-                            # value for new volume is between 0 and 1, round to two decimal digits
-                            self.bot.volume_helper.set_volume(round(new_volume, 2))
+                elif action == "volume_set_value" and "new_volume" in payload:
+                    try:
+                        new_volume = float(payload["new_volume"])
+                    except ValueError, TypeError:
+                        abort(400)
+                    if new_volume > 1:
+                        self.bot.volume_helper.set_volume(1.0)
+                    elif new_volume < 0:
+                        self.bot.volume_helper.set_volume(0)
+                    else:
+                        # value for new volume is between 0 and 1, round to two decimal digits
+                        self.bot.volume_helper.set_volume(round(new_volume, 2))
 
-                        self.bot.db.set(
-                            "bot",
-                            "volume",
-                            str(self.bot.volume_helper.plain_volume_set),
-                        )
-                        log.info(
-                            "web: volume set to %d"
-                            % (self.bot.volume_helper.plain_volume_set * 100)
-                        )
+                    self.bot.db.set(
+                        "bot",
+                        "volume",
+                        str(self.bot.volume_helper.plain_volume_set),
+                    )
+                    log.info(
+                        f"web: volume set to {int(self.bot.volume_helper.plain_volume_set * 100)}"
+                    )
 
         return self.status()
 
@@ -761,8 +757,7 @@ class WebInterface:
         payload = cast(dict[str, Any], request.form if request.form else request.json)
         if payload:
             log.debug(
-                "web: Post request from %s (user: %s): %s"
-                % (request.remote_addr, current_user(), str(payload))
+                f"web: Post request from {request.remote_addr} (user: {current_user()}): {payload!s}"
             )
 
             if payload.get("action") not in ["add", "query", "delete"]:
@@ -771,10 +766,8 @@ class WebInterface:
                 condition = self.build_library_query_condition(payload)
 
                 total_count = 0
-                try:
+                with contextlib.suppress(sqlite3.OperationalError):
                     total_count = self.bot.music_db.query_music_count(condition)
-                except sqlite3.OperationalError:
-                    pass
 
                 if not total_count:
                     return jsonify({"items": [], "total_pages": 0, "active_page": 0})
@@ -977,10 +970,8 @@ class WebInterface:
                     # Post-save failure: remove the stored file so it is not
                     # orphaned (and picked up by the next rescan), and roll
                     # back a folder-label registration made above.
-                    try:
+                    with contextlib.suppress(OSError, UnsafePath):
                         store.delete(relative)
-                    except (OSError, UnsafePath):
-                        pass
                     if registered:
                         registry.pop(label, None)
                         self.bot.db.set("library", "folders", json.dumps(registry))
@@ -1019,7 +1010,7 @@ class WebInterface:
                 rows = self.bot.music_db.query_music(
                     self.build_library_query_condition(request.args)
                 )
-                source = tempfile.TemporaryFile()
+                source = tempfile.TemporaryFile()  # noqa: SIM115 -- lifetime tied to the response (call_on_close)
                 try:
                     with zipfile.ZipFile(source, "w", zipfile.ZIP_DEFLATED) as archive:
                         for item in rows:

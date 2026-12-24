@@ -1,5 +1,5 @@
-# coding=utf-8
 
+import contextlib
 import datetime
 import json
 import logging
@@ -464,10 +464,7 @@ def cmd_play_file(
         for music_wrapper in music_wrappers:
             log.info("cmd: add to playlist: " + music_wrapper.format_debug_string())
             msgs.append(
-                "<b>{:s}</b> ({:s})".format(
-                    escape(music_wrapper.item().title),
-                    escape(music_wrapper.item().path),
-                )
+                f"<b>{escape(music_wrapper.item().title):s}</b> ({escape(music_wrapper.item().path):s})"
             )
 
         bot.playlist.extend(music_wrappers)
@@ -603,22 +600,15 @@ def cmd_play_playlist(
     global log
 
     offset = 0  # if you want to start the playlist at a specific index
-    try:
+    with contextlib.suppress(ValueError):
         offset = int(parameter.split(" ")[-1])
-    except ValueError:
-        pass
 
     url = util.get_url_from_input(parameter)
     if url:
         log.debug(f"cmd: fetching media info from playlist url {url}")
         items = get_playlist_info(url, bot.config, start_index=offset, user=user)
         if items:
-            wrappers = list(
-                map(
-                    lambda item: bot.cache.get_cached_wrapper_from_scrap(**item),
-                    items,
-                )
-            )
+            wrappers = [bot.cache.get_cached_wrapper_from_scrap(**item) for item in items]
             bot.playlist.extend(wrappers)
             for music in wrappers:
                 log.info("cmd: add to playlist: " + music.format_debug_string())
@@ -826,9 +816,7 @@ def _yt_format_result(
 ) -> str:
     msg = '<table><tr><th width="10%">Index</th><th>Title</th><th width="20%">Uploader</th></tr>'
     for index, item in enumerate(results[start : start + count]):
-        msg += "<tr><td>{index:d}</td><td>{title}</td><td>{uploader}</td></tr>".format(
-            index=index + 1, title=escape(item[1]), uploader=escape(item[2])
-        )
+        msg += f"<tr><td>{index + 1:d}</td><td>{escape(item[1])}</td><td>{escape(item[2])}</td></tr>"
     msg += "</table>"
 
     return msg
@@ -1133,7 +1121,7 @@ def _compile_user_pattern(
         return regex.compile(parameter)
     except (re.error, regex.error) as error:
         bot.send_msg(tr("wrong_pattern", error=escape(str(error))), text)
-        raise _PatternRejected
+        raise _PatternRejected from error
 
 
 def _user_search(pattern: regex.Pattern, text: str) -> regex.Match | None:  # ty: ignore[invalid-type-form] -- the regex package ships no type stubs (no py.typed)
@@ -1141,8 +1129,8 @@ def _user_search(pattern: regex.Pattern, text: str) -> regex.Match | None:  # ty
     cannot block the bot; raises _RegexTimeout on timeout."""
     try:
         return pattern.search(text, timeout=REGEX_MATCH_TIMEOUT)
-    except TimeoutError:
-        raise _RegexTimeout
+    except TimeoutError as e:
+        raise _RegexTimeout from e
 
 
 def _collapse_single_subdir(local: LocalFiles, name: str) -> str:
@@ -1346,13 +1334,9 @@ def cmd_queue(
             if len(music.item().tags) > 0:
                 tags = "<sup>{}</sup>".format(", ".join(music.item().tags))
             if i == bot.playlist.current_index:
-                newline = "<b style='color:orange'>{} ({}) {} </b> {}".format(
-                    i + 1, music.display_type(), music.format_title(), tags
-                )
+                newline = f"<b style='color:orange'>{i + 1} ({music.display_type()}) {music.format_title()} </b> {tags}"
             else:
-                newline = "<b>{}</b> ({}) {} {}".format(
-                    i + 1, music.display_type(), music.format_title(), tags
-                )
+                newline = f"<b>{i + 1}</b> ({music.display_type()}) {music.format_title()} {tags}"
 
             msgs.append(newline)
 
@@ -1434,7 +1418,7 @@ def cmd_play_tags(
     count = 0
 
     tags = parameter.split(",")
-    tags = list(map(lambda t: t.strip(), tags))
+    tags = [t.strip() for t in tags]
     music_wrappers = bot.cache.get_cached_wrappers_by_tags(tags, user)
     for music_wrapper in music_wrappers:
         count += 1
@@ -1465,13 +1449,13 @@ def cmd_add_tag(
 
     if len(params) == 2 and params[0].isdigit():
         index = params[0]
-        tags = list(map(lambda t: t.strip(), params[1].split(",")))
+        tags = [t.strip() for t in params[1].split(",")]
     elif len(params) == 2 and params[0] == "*":
         index = "*"
-        tags = list(map(lambda t: t.strip(), params[1].split(",")))
+        tags = [t.strip() for t in params[1].split(",")]
     else:
         index = str(bot.playlist.current_index + 1)
-        tags = list(map(lambda t: t.strip(), parameter.split(",")))
+        tags = [t.strip() for t in parameter.split(",")]
 
     if tags[0]:
         if index.isdigit() and 1 <= int(index) <= len(bot.playlist):
@@ -1512,13 +1496,13 @@ def cmd_remove_tag(
 
     if len(params) == 2 and params[0].isdigit():
         index = params[0]
-        tags = list(map(lambda t: t.strip(), params[1].split(",")))
+        tags = [t.strip() for t in params[1].split(",")]
     elif len(params) == 2 and params[0] == "*":
         index = "*"
-        tags = list(map(lambda t: t.strip(), params[1].split(",")))
+        tags = [t.strip() for t in params[1].split(",")]
     else:
         index = str(bot.playlist.current_index + 1)
-        tags = list(map(lambda t: t.strip(), parameter.split(",")))
+        tags = [t.strip() for t in parameter.split(",")]
 
     if tags[0]:
         if index.isdigit() and 1 <= int(index) <= len(bot.playlist):
@@ -1583,7 +1567,7 @@ def cmd_find_tagged(
     count = 0
 
     tags = parameter.split(",")
-    tags = list(map(lambda t: t.strip(), tags))
+    tags = [t.strip() for t in tags]
 
     music_dicts = bot.music_db.query_music_by_tags(tags)
     song_shortlist = music_dicts
@@ -1654,12 +1638,7 @@ def cmd_search_library(
                     )
                 else:
                     msgs.append(
-                        "<li><b>{:d}</b> - [{}] <b>{}</b> </li>".format(
-                            count,
-                            item.display_type(),
-                            escape(item.title),
-                            escape(", ".join(item.tags)),
-                        )
+                        f"<li><b>{count:d}</b> - [{item.display_type()}] <b>{escape(item.title)}</b> </li>"
                     )
 
             if count != 0:
@@ -1693,9 +1672,7 @@ def _add_shortlist_entry(
             bot.playlist.extend(music_wrappers)
         if msgs is not None:
             msgs.append(
-                "<li>[folder] <b>{}</b> ({:d})</li>".format(
-                    escape(folder), len(music_wrappers)
-                )
+                f"<li>[folder] <b>{escape(folder)}</b> ({len(music_wrappers):d})</li>"
             )
         return
     entry["user"] = user
@@ -1704,9 +1681,7 @@ def _add_shortlist_entry(
     log.info("cmd: add to playlist: " + music_wrapper.format_debug_string())
     if msgs is not None:
         msgs.append(
-            "<li>[{}] <b>{}</b></li>".format(
-                escape(music_wrapper.item().type), escape(music_wrapper.item().title)
-            )
+            f"<li>[{escape(music_wrapper.item().type)}] <b>{escape(music_wrapper.item().title)}</b></li>"
         )
 
 
@@ -1793,10 +1768,7 @@ def cmd_delete_from_library(
                         + music_wrapper.format_debug_string()
                     )
                     msgs.append(
-                        "<li>[{}] <b>{}</b></li>".format(
-                            escape(music_wrapper.item().type),
-                            escape(music_wrapper.item().title),
-                        )
+                        f"<li>[{escape(music_wrapper.item().type)}] <b>{escape(music_wrapper.item().title)}</b></li>"
                     )
                     bot.playlist.remove_by_id(music_dict["id"])
                     bot.cache.free_and_delete(music_dict["id"])
@@ -1876,7 +1848,7 @@ def cmd_web_access(
             "webinterface", "web_access_requires_registration", fallback=True
         ):
             requester = (
-                bot.mumble.users[text.actor] if text.actor in bot.mumble.users else None
+                bot.mumble.users.get(text.actor, None)
             )
             if requester is None or requester.get_property("user_id") is None:
                 bot.send_msg(tr("web_access_needs_registration"), text)

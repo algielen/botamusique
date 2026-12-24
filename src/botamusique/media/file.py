@@ -48,7 +48,7 @@ class FileItem(BaseItem):
         self.keywords = self.title + " " + self.artist
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any], music_folder: str) -> 'FileItem':
+    def from_dict(cls, d: dict[str, Any], music_folder: str) -> FileItem:
         instance = cls.__new__(cls)
         BaseItem.__init__(instance)
         instance._load_base_from_dict(d)
@@ -81,10 +81,10 @@ class FileItem(BaseItem):
         try:
             with LocalFiles(self.music_folder).open(self.path):
                 pass
-        except (OSError, UnsafePath):
+        except (OSError, UnsafePath) as e:
             self.log.info(
-                "file: music file missed for %s" % self.format_debug_string())
-            raise ValidationFailedError(tr('file_missed', file=self.path))
+                f"file: music file missed for {self.format_debug_string()}")
+            raise ValidationFailedError(tr('file_missed', file=self.path)) from e
 
         if self.duration == 0:
             self.duration = self._duration()
@@ -121,9 +121,8 @@ class FileItem(BaseItem):
                 if 'TPE1' in tags:  # artist
                     self.artist = tags['TPE1'].text[0]
 
-                if im is None:
-                    if "APIC:" in tags:
-                        im = Image.open(BytesIO(tags["APIC:"].data))
+                if im is None and "APIC:" in tags:
+                    im = Image.open(BytesIO(tags["APIC:"].data))
 
             elif ext == ".m4a" or ext == ".m4b" or ext == ".mp4" or ext == ".m4p":
                 with LocalFiles(self.music_folder).open(self.path) as source:
@@ -133,9 +132,8 @@ class FileItem(BaseItem):
                 if '©ART' in tags:  # artist
                     self.artist = tags['©ART'][0]
 
-                if im is None:
-                    if "covr" in tags:
-                        im = Image.open(BytesIO(tags["covr"][0]))
+                if im is None and "covr" in tags:
+                    im = Image.open(BytesIO(tags["covr"][0]))
 
             elif ext == ".opus":
                 with LocalFiles(self.music_folder).open(self.path) as source:
@@ -145,11 +143,10 @@ class FileItem(BaseItem):
                 if 'artist' in tags:
                     self.artist = tags['artist'][0]
 
-                if im is None:
-                    if 'metadata_block_picture' in tags:
-                        pic_as_base64 = tags['metadata_block_picture'][0]
-                        as_flac_picture = mutagen.flac.Picture(base64.b64decode(pic_as_base64))
-                        im = Image.open(BytesIO(as_flac_picture.data))
+                if im is None and 'metadata_block_picture' in tags:
+                    pic_as_base64 = tags['metadata_block_picture'][0]
+                    as_flac_picture = mutagen.flac.Picture(base64.b64decode(pic_as_base64))
+                    im = Image.open(BytesIO(as_flac_picture.data))
 
             elif ext == ".flac":
                 with LocalFiles(self.music_folder).open(self.path) as source:
@@ -166,7 +163,7 @@ class FileItem(BaseItem):
 
             if im:
                 self.thumbnail = self._prepare_thumbnail(im)
-        except:
+        except Exception:
             pass
 
         if not self.title:
@@ -190,10 +187,7 @@ class FileItem(BaseItem):
         return dict
 
     def format_debug_string(self) -> str:
-        return "[file] {descrip} ({path})".format(
-            descrip=self.format_title(),
-            path=self.path
-        )
+        return f"[file] {self.format_title()} ({self.path})"
 
     def format_song_string(self, user: str) -> str:
         return tr("file_item",

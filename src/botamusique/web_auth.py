@@ -1,7 +1,8 @@
 import json
 import logging
+from collections.abc import Callable
 from functools import wraps
-from typing import Any, Callable
+from typing import Any
 from urllib.parse import urlparse
 
 from flask import Response, abort, g, render_template, request, session

@@ -341,7 +341,7 @@ def test_url_ban_list_escapes_entries():
 
 
 def test_list_dir_rejects_overlong_regex(folder_listing):
-    bot, run = folder_listing
+    _bot, run = folder_listing
     output = run('a' * (command.MAX_USER_REGEX_LENGTH + 1))
     assert 'pattern too long' in output
 

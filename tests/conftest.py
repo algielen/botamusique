@@ -18,13 +18,14 @@ _src_dir = os.path.normpath(os.path.join(_tests_dir, "..", "src"))
 if _src_dir not in sys.path:
     sys.path.insert(0, _src_dir)
 
-import pytest
 from configparser import ConfigParser
 from unittest.mock import MagicMock
 
-from botamusique.media.cache import MusicCache, CachedItemWrapper
-from botamusique.media.radio import RadioItem
+import pytest
+
+from botamusique.media.cache import CachedItemWrapper, MusicCache
 from botamusique.media.playlist import OneshotPlaylist
+from botamusique.media.radio import RadioItem
 from botamusique.media.url import URLItem
 
 

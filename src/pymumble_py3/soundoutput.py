@@ -1,6 +1,4 @@
-# -*- coding: utf-8 -*-
 
-import socket
 import struct
 import threading
 from time import time
@@ -116,18 +114,14 @@ class SoundOutput:
             if self.mumble_object.positional:
                 udppacket += struct.pack("fff", self.mumble_object.positional[0], self.mumble_object.positional[1], self.mumble_object.positional[2])
 
-            self.Log.debug("audio packet to send: sequence:{sequence}, type:{type}, length:{len}".format(
-                sequence=self.sequence,
-                type=self.codec_type,
-                len=len(udppacket)
-            ))
+            self.Log.debug(f"audio packet to send: sequence:{self.sequence}, type:{self.codec_type}, length:{len(udppacket)}")
 
             tcppacket = struct.pack("!HL", PYMUMBLE_MSG_TYPES_UDPTUNNEL, len(udppacket)) + udppacket  # encapsulate in tcp tunnel
 
             while len(tcppacket) > 0:
                 sent = self.mumble_object.control_socket.send(tcppacket)
                 if sent < 0:
-                    raise socket.error("Server socket error")
+                    raise OSError("Server socket error")
                 tcppacket = tcppacket[sent:]
 
     def get_audio_per_packet(self):
@@ -162,7 +156,7 @@ class SoundOutput:
             overhead_per_second = int(overhead_per_packet * 8 / self.audio_per_packet)  # in bits
 
             self.Log.debug(
-                "Bandwidth is {bandwidth}, downgrading to {bitrate} due to the protocol overhead".format(bandwidth=self.bandwidth, bitrate=self.bandwidth - overhead_per_second))
+                f"Bandwidth is {self.bandwidth}, downgrading to {self.bandwidth - overhead_per_second} due to the protocol overhead")
 
             self.encoder.bitrate = self.bandwidth - overhead_per_second
 

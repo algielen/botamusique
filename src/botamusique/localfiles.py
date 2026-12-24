@@ -4,7 +4,7 @@ import ctypes
 import hashlib
 import os
 import stat
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from ctypes import wintypes
 from pathlib import Path, PureWindowsPath
 
@@ -104,10 +104,8 @@ class _Pin:
 
     def release(self):
         if self.fd is not None:
-            try:
+            with suppress(OSError):
                 os.close(self.fd)
-            except OSError:
-                pass
             self.fd = None
         if self.handles:
             # Invariant: handles are only ever populated on Windows, where self.kernel
@@ -196,10 +194,8 @@ class LocalFiles:
             try:
                 for part in (*self.root.parts[1:], *parts):
                     if create:
-                        try:
+                        with suppress(FileExistsError):
                             os.mkdir(part, dir_fd=fd)
-                        except FileExistsError:
-                            pass
                     new = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
                     os.close(fd)
                     fd = new
@@ -372,7 +368,7 @@ class LocalFiles:
         yield rel, entries
         for entry, info in entries:
             if is_safe_dir(info):
-                yield from self._walk(parts + [entry])
+                yield from self._walk([*parts, entry])
 
     def stat(self, name):
         """lstat of one entry with the parent chain pinned."""

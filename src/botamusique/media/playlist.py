@@ -3,8 +3,9 @@ import logging
 import random
 import threading
 import time
+from collections.abc import Callable
 from configparser import ConfigParser
-from typing import Callable, Self
+from typing import Self
 
 from botamusique.database import Condition, MusicDatabase, SettingsDatabase
 from botamusique.media.cache import CachedItemWrapper, ItemNotCachedError, MusicCache
@@ -13,7 +14,7 @@ from botamusique.media.item import ValidationFailedError
 SendMsgCallback = Callable[[str], None]
 
 
-def get_playlist(mode: str, cache: MusicCache, settings_db: SettingsDatabase, music_db: MusicDatabase, config: ConfigParser, send_channel_msg: SendMsgCallback | None, _list: 'BasePlaylist | None' = None, _index: int | None = None) -> 'BasePlaylist':
+def get_playlist(mode: str, cache: MusicCache, settings_db: SettingsDatabase, music_db: MusicDatabase, config: ConfigParser, send_channel_msg: SendMsgCallback | None, _list: BasePlaylist | None = None, _index: int | None = None) -> BasePlaylist:
     index = -1
     if _list and _index is None:
         index = _list.current_index
@@ -63,7 +64,7 @@ class BasePlaylist(list):
         self.playlist_lock = threading.RLock()
 
     def is_empty(self) -> bool:
-        return True if len(self) == 0 else False
+        return len(self) == 0
 
     def from_list(self, _list: list[CachedItemWrapper], current_index: int) -> Self:
         self.version += 1
@@ -235,12 +236,12 @@ class BasePlaylist(list):
             self.from_list(music_wrappers, current_index)
 
     def _debug_print(self) -> None:
-        print("===== Playlist(%d) =====" % self.current_index)
+        print(f"===== Playlist({self.current_index}) =====")
         for index, item_wrapper in enumerate(self):
             if index == self.current_index:
-                print("-> %d %s" % (index, item_wrapper.format_debug_string()))
+                print(f"-> {index} {item_wrapper.format_debug_string()}")
             else:
-                print("%d %s" % (index, item_wrapper.format_debug_string()))
+                print(f"{index} {item_wrapper.format_debug_string()}")
         print("=====     End     =====")
 
     def async_validate(self) -> None:
@@ -264,7 +265,7 @@ class BasePlaylist(list):
                 # Simply ignore these items here.
                 continue
 
-            self.log.debug("playlist: validating %s" % item.format_debug_string())
+            self.log.debug(f"playlist: validating {item.format_debug_string()}")
             ver = item.version
 
             try:
@@ -305,7 +306,7 @@ class OneshotPlaylist(BasePlaylist):
         with self.playlist_lock:
             if len(_list) > 0:
                 if current_index > -1:
-                    for i in range(current_index):
+                    for _ in range(current_index):
                         _list.pop(0)
                     return super().from_list(_list, 0)
                 return super().from_list(_list, -1)
@@ -350,7 +351,7 @@ class OneshotPlaylist(BasePlaylist):
         with self.playlist_lock:
             self.version += 1
             self.current_index = -1
-            for i in range(index):
+            for _ in range(index):
                 super().__delitem__(0)
 
 

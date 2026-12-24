@@ -81,9 +81,11 @@ def test_invalid_file_is_not_ready():
 
 def test_validate_raises_when_file_missing():
     item = FileItem("/nonexistent/song.mp3", MUSIC_FOLDER)
-    with patch("botamusique.media.file.os.path.exists", return_value=False):
-        with pytest.raises(ValidationFailedError):
-            item.validate()
+    with (
+        patch("botamusique.media.file.os.path.exists", return_value=False),
+        pytest.raises(ValidationFailedError),
+    ):
+        item.validate()
 
 
 def test_validate_succeeds_when_file_exists(tmp_path):

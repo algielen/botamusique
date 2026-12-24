@@ -247,10 +247,7 @@ class SettingsDatabase:
         result = cursor.execute("SELECT value FROM botamusique WHERE section=? AND option=?",
                                 (section, option)).fetchall()
         conn.close()
-        if len(result) > 0:
-            return True
-        else:
-            return False
+        return len(result) > 0
 
     def remove_option(self, section: str, option: str) -> None:
         conn = sqlite3.connect(self.db_path)
@@ -273,7 +270,7 @@ class SettingsDatabase:
         conn.close()
 
         if len(results) > 0:
-            return list(map(lambda v: (v[0], v[1]), results))
+            return [(v[0], v[1]) for v in results]
         else:
             return []
 
@@ -295,7 +292,7 @@ class MusicDatabase:
         id = music_dict['id']
         title = music_dict['title']
         type = music_dict['type']
-        path = music_dict['path'] if 'path' in music_dict else ''
+        path = music_dict.get('path', '')
         keywords = music_dict['keywords']
 
         tags_list = list(dict.fromkeys(music_dict['tags']))
@@ -307,8 +304,7 @@ class MusicDatabase:
         del music_dict['title']
         del music_dict['type']
         del music_dict['tags']
-        if 'path' in music_dict:
-            del music_dict['path']
+        music_dict.pop('path', None)
         del music_dict['keywords']
 
         existed = cursor.execute("SELECT 1 FROM music WHERE id=?", (id,)).fetchall()
@@ -340,10 +336,9 @@ class MusicDatabase:
     def query_music_ids(self, condition: Condition) -> list[str]:
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
-        results = cursor.execute("SELECT id FROM music WHERE id != 'info' AND %s" %
-                                 condition.sql(conn), condition.filler).fetchall()
+        results = cursor.execute(f"SELECT id FROM music WHERE id != 'info' AND {condition.sql(conn)}", condition.filler).fetchall()
         conn.close()
-        return list(map(lambda i: i[0], results))
+        return [i[0] for i in results]
 
     def query_all_paths(self) -> list[str]:
         conn = sqlite3.connect(self.db_path)
@@ -376,7 +371,7 @@ class MusicDatabase:
         condition_str = condition.sql(conn)
         cursor = conn.cursor()
         results = cursor.execute("SELECT COUNT(*) FROM music "
-                                 "WHERE id != 'info' AND %s" % condition_str, filler).fetchall()
+                                 f"WHERE id != 'info' AND {condition_str}", filler).fetchall()
         conn.close()
 
         return results[0][0]
@@ -388,7 +383,7 @@ class MusicDatabase:
         condition_str = condition.sql(conn)
         cursor = conn.cursor()
         results = cursor.execute("SELECT id, type, title, metadata, tags, path, keywords FROM music "
-                                 "WHERE id != 'info' AND %s" % condition_str, filler).fetchall()
+                                 f"WHERE id != 'info' AND {condition_str}", filler).fetchall()
         if not _conn:
             conn.close()
 
@@ -398,7 +393,7 @@ class MusicDatabase:
         conn = sqlite3.connect(self.db_path) if _conn is None else _conn
         cursor = conn.cursor()
         results = cursor.execute("SELECT id, type, title, metadata, tags, path, keywords FROM music "
-                                 "WHERE id != 'info' AND %s" % sql_cond).fetchall()
+                                 f"WHERE id != 'info' AND {sql_cond}").fetchall()
         if not _conn:
             conn.close()
 
@@ -442,7 +437,7 @@ class MusicDatabase:
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
         results = cursor.execute("SELECT id, tags FROM music "
-                                 "WHERE id != 'info' AND %s" % condition.sql(conn), condition.filler).fetchall()
+                                 f"WHERE id != 'info' AND {condition.sql(conn)}", condition.filler).fetchall()
 
         conn.close()
 
@@ -464,9 +459,8 @@ class MusicDatabase:
             condition = Condition().and_not_sub_condition(Condition().and_equal('id', 'info'))
 
         results = cursor.execute("SELECT id, type, title, metadata, tags, path, keywords FROM music "
-                                 "WHERE id IN (SELECT id FROM music WHERE %s ORDER BY RANDOM() LIMIT ?) "
-                                 "ORDER BY RANDOM()"
-                                 % condition.sql(conn), condition.filler + [count]).fetchall()
+                                 f"WHERE id IN (SELECT id FROM music WHERE {condition.sql(conn)} ORDER BY RANDOM() LIMIT ?) "
+                                 "ORDER BY RANDOM()", [*condition.filler, count]).fetchall()
         conn.close()
 
         return self._result_to_dict(results)
@@ -493,7 +487,7 @@ class MusicDatabase:
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
         cursor.execute("DELETE FROM music "
-                       "WHERE %s" % condition.sql(conn), condition.filler)
+                       f"WHERE {condition.sql(conn)}", condition.filler)
         conn.commit()
         conn.close()
 
@@ -585,9 +579,7 @@ class DatabaseMigration:
     def has_table(self, table: str, conn: sqlite3.Connection) -> bool:
         cursor = conn.cursor()
         tables = cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name=?;", (table,)).fetchall()
-        if len(tables) == 0:
-            return False
-        return True
+        return len(tables) != 0
 
     def create_settings_table_version_2(self, conn: sqlite3.Connection) -> int:
         cursor = conn.cursor()

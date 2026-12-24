@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+import contextlib
 import hashlib
 import logging
 import platform
@@ -300,7 +300,7 @@ class Mumble(threading.Thread):
             commands.Commands()
         )  # manage commands sent between the main and the mumble threads
 
-        self.receive_buffer = bytes()  # initialize the control connection input buffer
+        self.receive_buffer = b""  # initialize the control connection input buffer
         self.ping_stats: PingStats = {
             "last_rcv": 0,
             "time_send": 0,
@@ -331,7 +331,7 @@ class Mumble(threading.Thread):
 
             try:
                 self.loop()
-            except socket.error:
+            except OSError:
                 self.connected = PYMUMBLE_CONN_STATE_NOT_CONNECTED
 
             if not self.reconnect or not self.parent_thread.is_alive():
@@ -358,7 +358,7 @@ class Mumble(threading.Thread):
             )
             std_sock = socket.socket(server_info[0][0], socket.SOCK_STREAM)
             std_sock.settimeout(10)
-        except socket.error as e:
+        except OSError:
             logging.error("Failed to connect : ", exc_info=True)
             self.connected = PYMUMBLE_CONN_STATE_FAILED
             return self.connected
@@ -453,7 +453,7 @@ class Mumble(threading.Thread):
                 self.control_socket = None
             self.connected = PYMUMBLE_CONN_STATE_FAILED
             return self.connected
-        except socket.error as e:
+        except OSError:
             logging.error("Failed to connect : ", exc_info=True)
             self.connected = PYMUMBLE_CONN_STATE_FAILED
             return self.connected
@@ -504,7 +504,7 @@ class Mumble(threading.Thread):
             # which exits the loop). Verified against a live server including
             # a forced disconnect/reconnect cycle (tmp/verify_h2.py).
             assert self.control_socket is not None
-            (rlist, wlist, xlist) = select.select(
+            (rlist, _wlist, xlist) = select.select(
                 [self.control_socket], [], [self.control_socket], self.loop_rate
             )  # wait for a socket activity
 
@@ -542,14 +542,12 @@ class Mumble(threading.Thread):
         nb = self.ping_stats["nb"]
         new_avg = ((self.ping_stats["avg"] * nb) + ping) / (nb + 1)
 
-        try:
+        with contextlib.suppress(ZeroDivisionError):
             self.ping_stats["var"] = (
                 self.ping_stats["var"]
                 + pow(old_avg - new_avg, 2)
                 + (1 / nb) * pow(ping - new_avg, 2)
             )
-        except ZeroDivisionError:
-            pass
 
         self.ping_stats["avg"] = new_avg
         self.ping_stats["nb"] += 1
@@ -560,13 +558,13 @@ class Mumble(threading.Thread):
             struct.pack("!HL", type, message.ByteSize()) + message.SerializeToString()
         )
         if self.control_socket is None:
-            raise socket.error("Not connected to a server")
+            raise OSError("Not connected to a server")
 
         while len(packet) > 0:
             self.Log.debug("sending message")
             sent = self.control_socket.send(packet)
             if sent < 0:
-                raise socket.error("Server socket error")
+                raise OSError("Server socket error")
             packet = packet[sent:]
 
     def read_control_messages(self) -> None:
@@ -574,11 +572,11 @@ class Mumble(threading.Thread):
         # from tools import tohex  # for debugging
 
         if self.control_socket is None:
-            raise socket.error("Not connected to a server")
+            raise OSError("Not connected to a server")
         try:
             buffer = self.control_socket.recv(PYMUMBLE_READ_BUFFER_SIZE)
             self.receive_buffer += buffer
-        except socket.error:
+        except OSError:
             pass
 
         while len(self.receive_buffer) >= 6:  # header is present (type + length)
@@ -886,9 +884,7 @@ class Mumble(threading.Thread):
                         PYMUMBLE_CLBK_SOUNDRECEIVED, self.users[session.value], newsound
                     )
 
-                    sequence.value += int(
-                        round(newsound.duration / 1000 * 10)
-                    )  # add 1 sequence per 10ms of audio
+                    sequence.value += round(newsound.duration / 1000 * 10)  # add 1 sequence per 10ms of audio
 
                     self.Log.debug(
                         "Audio frame : time:%f last:%s, size:%i, uncompressed:%i, type:%i, target:%i",

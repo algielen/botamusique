@@ -180,7 +180,7 @@ def test_cached_download_is_bounded_to_separate_cache_root(local_web, tmp_path):
 
 @pytest.fixture
 def post_web(local_web, monkeypatch):
-    client, bot, rows, settings = local_web
+    client, bot, _rows, _settings = local_web
     app = client.application
     web = interface.WebInterface(bot)
     app.add_url_rule('/post', view_func=web.post, methods=['POST'])
@@ -226,7 +226,7 @@ def test_playlist_rejects_non_numeric_range(post_web):
 
 
 def test_library_rejects_unknown_action(post_web):
-    client, bot = post_web
+    client, _bot = post_web
     response = client.post('/library', data={'action': 'drop'})
     assert response.status_code == 400
 

@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 from threading import Lock
 from typing import Any
 
@@ -80,7 +79,7 @@ class User(dict):
 
     def update(self, message: Any) -> dict[str, Any]:  # ty: ignore[incompatible-method-override] -- protocol-message update, intentionally shadows MutableMapping.update
         """Update user state, based on an incoming message"""
-        actions = dict()
+        actions = {}
 
         if message.HasField("actor"):
             actions["actor"] = message.actor
@@ -105,7 +104,7 @@ class User(dict):
 
     def update_field(self, name: str, field: Any) -> dict[str, Any]:
         """Update one state value for a user"""
-        actions = dict()
+        actions = {}
         if name not in self or self[name] != field:
             self[name] = field
             actions[name] = field
@@ -257,9 +256,10 @@ class User(dict):
         if len(message) > self.mumble_object.get_max_image_length() != 0:
             raise ImageTooBigError(self.mumble_object.get_max_image_length())
 
-        if not ("<img" in message and "src" in message):
-            if len(message) > self.mumble_object.get_max_message_length() != 0:
-                raise TextTooLongError(self.mumble_object.get_max_message_length())
+        if not ("<img" in message and "src" in message) and (
+            len(message) > self.mumble_object.get_max_message_length() != 0
+        ):
+            raise TextTooLongError(self.mumble_object.get_max_message_length())
 
         cmd = messages.TextPrivateMessage(self["session"], message)
         self.mumble_object.execute_command(cmd)

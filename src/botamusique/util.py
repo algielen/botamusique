@@ -1,5 +1,4 @@
 #!/usr/bin/python3
-# coding=utf-8
 
 import datetime
 import hashlib
@@ -39,9 +38,7 @@ def solve_filepath(path: str) -> str:
     # isabs (not path[0] == "/"): Windows drive-letter (C:\...) and UNC
     # paths are absolute too; treating them as relative joined them onto the
     # module directory and sent downloads to a mangled path.
-    if os.path.isabs(path):
-        return path
-    elif os.path.exists(path):
+    if os.path.isabs(path) or os.path.exists(path):
         return path
     else:
         mydir = os.path.dirname(os.path.realpath(__file__))
@@ -114,11 +111,11 @@ def update() -> str:
     return f"{YT_PKG_NAME} is already up-to-date ({version_after})"
 
 
-class Dir(object):
+class Dir:
     def __init__(self, path: str) -> None:
         self.name = os.path.basename(path.strip("/"))
         self.fullpath = path
-        self.subdirs: dict[str, "Dir"] = {}
+        self.subdirs: dict[str, Dir] = {}
         self.files: list[str] = []
 
     def add_file(self, file: str) -> bool:
@@ -137,16 +134,14 @@ class Dir(object):
             self.files.append(file)
         return True
 
-    def get_subdirs(self, path: str | None = None) -> list[str] | dict[str, "Dir"]:
-        subdirs: list[str] | dict[str, "Dir"] = []
+    def get_subdirs(self, path: str | None = None) -> list[str] | dict[str, Dir]:
+        subdirs: list[str] | dict[str, Dir] = []
         if path and path != "" and path != "./":
             subdir = path.split("/")[0]
             if subdir in self.subdirs:
                 searchpath = "/".join(path.split("/")[1::])
                 subdirs = self.subdirs[subdir].get_subdirs(searchpath)
-                subdirs = list(
-                    map(lambda subsubdir: os.path.join(subdir, subsubdir), subdirs)
-                )
+                subdirs = [os.path.join(subdir, subsubdir) for subsubdir in subdirs]
         else:
             subdirs = self.subdirs
 
@@ -164,9 +159,7 @@ class Dir(object):
 
             for key, val in self.subdirs.items():
                 subdirs.extend(
-                    map(
-                        lambda subdir: key + "/" + subdir, val.get_subdirs_recursively()
-                    )
+                    key + "/" + subdir for subdir in val.get_subdirs_recursively()
                 )
 
         subdirs.sort()
@@ -196,14 +189,14 @@ class Dir(object):
 
             for key, val in self.subdirs.items():
                 files.extend(
-                    map(lambda file: key + "/" + file, val.get_files_recursively())
+                    key + "/" + file for file in val.get_files_recursively()
                 )
 
         return files
 
     def render_text(self, ident: int = 0) -> None:
         print("{}{}/".format(" " * (ident * 4), self.name))
-        for key, val in self.subdirs.items():
+        for val in self.subdirs.values():
             val.render_text(ident + 1)
         for file in self.files:
             print("{}{}".format(" " * (ident + 1) * 4, file))
@@ -272,7 +265,7 @@ def youtube_search(query: str, config: ConfigParser) -> list[list[str]]:
         requests.exceptions.Timeout,
     ):
         error_traceback = traceback.format_exc().split("During")[0]
-        log.error("util: youtube query failed with error:\n %s" % error_traceback)
+        log.error(f"util: youtube query failed with error:\n {error_traceback}")
         return []
 
 
@@ -600,7 +593,7 @@ def parse_cookie_file(cookiefile: str) -> dict[str, str]:
     # https://stackoverflow.com/a/54659484/1584825
 
     cookies = {}
-    with open(cookiefile, "r") as fp:
+    with open(cookiefile) as fp:
         for line in fp:
             if not re.match(r"^#", line):
                 lineFields = line.strip().split("\t")

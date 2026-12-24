@@ -1,7 +1,7 @@
 import struct
 import time
 from math import ceil
-from typing import Any, Tuple
+from typing import Any
 
 from Crypto.Cipher import AES
 from Crypto.Random import get_random_bytes
@@ -233,7 +233,7 @@ def ocb_encrypt(aes: Any,
                 nonce: bytes,
                 *,
                 insecure=False,
-                ) -> Tuple[bytes, bytes]:
+                ) -> tuple[bytes, bytes]:
     """
     Encrypt a message.
     This should be called from CryptStateOCB2.encrypt() and not independently.
@@ -293,7 +293,7 @@ def ocb_decrypt(aes: Any,
                 len_plain: int,
                 *,
                 insecure=False,
-                ) -> Tuple[bytes, bytes]:
+                ) -> tuple[bytes, bytes]:
     """
     Decrypt a message.
     This should be called from CryptStateOCB2.decrypt() and not independently.
@@ -368,7 +368,9 @@ def decrement_iv(iv: bytearray, start: int = 0) -> bytearray:
 
 
 def xor(a: bytes | bytearray, b: bytes | bytearray) -> bytes:
-    return bytes(aa ^ bb for aa, bb in zip(a, b))
+    # strict=False: callers pass a 32-byte plain_block for full-block-aligned
+    # messages (see ocb_encrypt); zip truncates to the shorter input by design.
+    return bytes(aa ^ bb for aa, bb in zip(a, b, strict=False))
 
 
 def S2(block: bytes) -> bytes:

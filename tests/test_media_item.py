@@ -1,6 +1,11 @@
 """Tests for BaseItem base class in media/item.py."""
 import pytest
-from botamusique.media.item import BaseItem, ValidationFailedError, PreparationFailedError
+
+from botamusique.media.item import (
+    BaseItem,
+    PreparationFailedError,
+    ValidationFailedError,
+)
 
 
 class ConcreteItem(BaseItem):

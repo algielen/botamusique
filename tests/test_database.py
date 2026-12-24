@@ -1,5 +1,6 @@
 """Tests for the Condition SQL query builder in database.py."""
 import sqlite3
+
 from botamusique.database import Condition
 
 
