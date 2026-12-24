@@ -25,6 +25,16 @@ from unittest.mock import MagicMock
 from botamusique.media.cache import MusicCache, CachedItemWrapper
 from botamusique.media.radio import RadioItem
 from botamusique.media.playlist import OneshotPlaylist
+from botamusique.media.url import URLItem
+
+
+@pytest.fixture(autouse=True)
+def _no_network_stream_probe(monkeypatch):
+    """Stream URL probing must never hit the network in unit tests.
+
+    Probe-specific tests restore the real method via monkeypatch.
+    """
+    monkeypatch.setattr(URLItem, "_probe_stream_url", lambda self, url, headers: True)
 
 
 @pytest.fixture()

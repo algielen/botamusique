@@ -27,7 +27,8 @@ def get_playlist_info(url: str, config: ConfigParser, start_index: int = 0, user
 
     user_agent = config.get('youtube_dl', 'user_agent')
     if user_agent:
-        youtube_dl.utils.std_headers['User-Agent'] = config.get('youtube_dl', 'user_agent')
+        # yt-dlp's type stubs don't declare std_headers, but it exists at runtime
+        youtube_dl.utils.std_headers['User-Agent'] = config.get('youtube_dl', 'user_agent')  # ty: ignore[missing-attribute]
 
     with youtube_dl.YoutubeDL(ydl_opts) as ydl:
         attempts = config.getint('bot', 'download_attempts')
@@ -85,6 +86,11 @@ class PlaylistURLItem(URLItem):
         instance.url = d['url']
         instance.thumbnail = d['thumbnail']
         instance.downloading = False
+        instance.is_live = d.get('is_live', False)
+        instance.stream_vod = d.get('stream_vod', False)
+        instance.audio_format_id = None
+        instance.stream_url = ""
+        instance.stream_headers = {}
         # PlaylistURLItem fields
         instance.type = "url_from_playlist"
         instance.playlist_url = d['playlist_url']

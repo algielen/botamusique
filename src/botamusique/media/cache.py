@@ -23,7 +23,10 @@ def solve_filepath(path: str) -> str:
     if not path:
         return ''
 
-    if path[0] == '/':
+    # isabs (not path[0] == '/'): Windows drive-letter (C:\...) and UNC
+    # paths are absolute too; treating them as relative joined them onto the
+    # module directory and sent downloads to a mangled path.
+    if os.path.isabs(path):
         return path
     elif os.path.exists(path):
         return path

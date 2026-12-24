@@ -92,3 +92,21 @@ def test_cleanup_cannot_be_redirected_by_a_swapped_directory(tmp_path, monkeypat
     clear_tmp_folder(str(root), 0)
     # The pinned walk still saw the original 'sub'; the outside victim is untouched.
     assert victim.read_bytes() == b'do not delete'
+
+
+def test_solve_filepath_returns_absolute_missing_path_unchanged(tmp_path):
+    """An absolute path must be returned unchanged even when it does not exist yet.
+
+    Regression: the old `path[0] == '/'` check treated Windows drive-letter
+    paths (C:\\...) as relative and joined them onto the module directory, so
+    downloads landed in a mangled path (observed as src/.../media/C#/...)
+    while item.path kept the unsanitized colon path and never matched.
+    """
+    from botamusique.media.cache import solve_filepath as cache_solve_filepath
+    from botamusique.util import solve_filepath as util_solve_filepath
+
+    missing = str(tmp_path / 'does-not-exist' / 'downloads')
+    assert os.path.isabs(missing)
+    assert not os.path.exists(missing)
+    assert util_solve_filepath(missing) == missing
+    assert cache_solve_filepath(missing) == missing
