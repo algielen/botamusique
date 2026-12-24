@@ -5,6 +5,7 @@ from html import escape
 import logging
 import logging.handlers
 import math
+import os
 import queue
 import re
 import signal
@@ -239,6 +240,7 @@ class MumbleBot:
         self.myself.unmute()  # by sure the user is not muted
         self.join_channel()
         self.mumble.set_bandwidth(self.bandwidth)
+        self._store_audio_bitrate()
         self.check_channel_permissions()
 
         bots = self.config.get("bot", "when_nobody_in_channel_ignore", fallback="")
@@ -355,6 +357,21 @@ class MumbleBot:
                     "admin": admin,
                 }
                 self.log.debug("bot: command added: " + command)
+
+    def _store_audio_bitrate(self) -> None:
+        """Store the effective Mumble audio bitrate in the config so URL items
+        can pick a matching audio quality (see URLItem._select_audio_format).
+
+        A manually configured audio_bitrate always wins; 0 (the default)
+        means auto-detect from the connected server.
+        """
+        if self.config.getint("bot", "audio_bitrate", fallback=0) != 0:
+            return
+        encoder = getattr(self.mumble.sound_output, "encoder", None)
+        bitrate = getattr(encoder, "bitrate", None) or self.mumble.bandwidth
+        if bitrate:
+            self.config.set("bot", "audio_bitrate", str(int(bitrate)))
+            self.log.info("bot: audio bitrate detected: %d bit/s", int(bitrate))
 
     def set_comment(self) -> None:
         self.myself.comment(self.config.get("bot", "comment"))
@@ -644,7 +661,7 @@ class MumbleBot:
     # =======================
 
     def launch_music(
-        self, music_wrapper: CachedItemWrapper, start_from: float = 0
+        self, music_wrapper: CachedItemWrapper, start_from: float = 0, announce: bool = True
     ) -> None:
         if not music_wrapper.is_ready():
             # The item's state changed concurrently (e.g. a background
@@ -661,7 +678,7 @@ class MumbleBot:
 
         self.log.info("bot: play music " + music_wrapper.format_debug_string())
 
-        if self.config.getboolean("bot", "announce_current_music"):
+        if announce and self.config.getboolean("bot", "announce_current_music"):
             self.send_channel_msg(music_wrapper.format_current_playing())
 
         if self.config.getboolean("debug", "ffmpeg"):
@@ -675,8 +692,8 @@ class MumbleBot:
         source = None
         options = {}
         item = music_wrapper.item()
-        live_item = item if isinstance(item, URLItem) and item.is_live else None
-        if item.type in ("file", "url") and live_item is None:
+        stream_item = item if isinstance(item, URLItem) and item.prefers_stream() else None
+        if item.type in ("file", "url") and stream_item is None:
             if item.type == "file":
                 store, name = LocalFiles(self.music_folder), item.path
             else:
@@ -684,24 +701,30 @@ class MumbleBot:
             source = store.open(name)
             input_path, options = subprocess_input(source)
             uri = input_path or uri
-        if live_item is not None:
-            # Live broadcast: ffmpeg streams the resolved URL directly (same
-            # mechanism as radio items). Seeking is meaningless on a live
-            # stream, so always start at the live edge.
+        if stream_item is not None and stream_item.is_live:
+            # Live broadcast: seeking is meaningless, always start at the
+            # live edge.
             start_from = 0
 
         command = ["ffmpeg", "-v", ffmpeg_debug, "-nostdin"]
-        if live_item is not None and live_item.stream_headers:
+        if stream_item is not None and stream_item.stream_headers:
             # Pass through the HTTP headers yt-dlp resolved (e.g. User-Agent).
             command += [
                 "-headers",
-                "".join(f"{k}: {v}\r\n" for k, v in live_item.stream_headers.items()),
+                "".join(f"{k}: {v}\r\n" for k, v in stream_item.stream_headers.items()),
             ]
+        if stream_item is not None:
+            # Remote URL input: use input seeking (-ss before -i). Output
+            # seeking would decode from the start (measured: 150s+ for a
+            # 300s seek on a progressive URL, vs 0.5s with input seeking).
+            # No -ss for live broadcasts (start_from is 0): seeking an HLS
+            # live playlist only produces warnings.
+            if start_from > 0:
+                command += ["-ss", f"{start_from:f}"]
+            command += ["-i", uri]
+        else:
+            command += ["-i", uri, "-ss", f"{start_from:f}"]
         command += [
-            "-i",
-            uri,
-            "-ss",
-            f"{start_from:f}",
             "-ac",
             str(channels),
             "-f",
@@ -749,26 +772,53 @@ class MumbleBot:
             for line in proc.stderr:
                 self._stderr_queue.put(line.decode(errors="replace"))
 
+    def _current_stream_item(self) -> CachedItemWrapper | None:
+        """Current playlist item if it is a stream item eligible for reconnect.
+
+        Never calls playlist.current_item() while nothing has started
+        (current_index == -1): OneshotPlaylist.current_item() sets
+        current_index to 0 as a side effect, and the main loop's next() then
+        deletes the freshly added item in one-shot mode (one-shot semantics:
+        next() removes the "finished" current item) and frees it from the
+        cache, crashing the command thread with ItemNotCachedError.
+        """
+        if self.wait_for_ready or self.live_reconnect_blocked:
+            return None
+        if not (0 <= self.playlist.current_index < len(self.playlist)):
+            return None
+        current = self.playlist.current_item()
+        if current is not None and self._is_stream_item(current):
+            return current
+        return None
+
     @staticmethod
-    def _is_live_item(music_wrapper: CachedItemWrapper) -> bool:
+    def _is_stream_item(music_wrapper: CachedItemWrapper) -> bool:
         try:
             item = music_wrapper.item()
         except ItemNotCachedError:
             return False
-        return isinstance(item, URLItem) and item.is_live
+        return isinstance(item, URLItem) and (item.is_live or item.stream_vod)
 
-    def _try_relaunch_live(self, music_wrapper: CachedItemWrapper) -> bool:
-        """Try to keep playing a live broadcast whose ffmpeg process died.
+    def _try_relaunch_stream(self, music_wrapper: CachedItemWrapper) -> bool:
+        """Try to keep playing a streamed item whose ffmpeg process died.
 
         Re-resolves the stream URL (stream URLs expire, e.g. YouTube's after
-        ~6 hours) and relaunches ffmpeg on the same item. Returns True if the
-        stream was relaunched. On permanent failure (broadcast ended,
-        unreachable, or too many consecutive quick failures) the item is
-        removed from the playlist and library, the user is notified, and
-        False is returned.
+        ~6 hours) and relaunches ffmpeg on the same item: live broadcasts
+        rejoin at the live edge, VOD streams resume from the current
+        playhead (from the local file if the hybrid cache download finished).
+        Returns True if the stream was relaunched. On permanent failure
+        (broadcast ended, unreachable, or too many consecutive quick
+        failures) the item is removed from the playlist and library, the user
+        is notified, and False is returned. Returns False without side
+        effects when a VOD stream simply played to its end (natural track
+        end), so the normal next-song logic takes over.
         """
         item = music_wrapper.item()
         if not isinstance(item, URLItem):
+            return False
+
+        if not item.is_live and item.duration and self.playhead >= item.duration - 2:
+            # Played to the end of the media: natural track end, not a failure.
             return False
 
         # If audio actually played since the last launch, the failure is
@@ -780,26 +830,42 @@ class MumbleBot:
         self._live_reconnect_attempts += 1
         if self._live_reconnect_attempts > LIVE_MAX_CONSECUTIVE_RECONNECTS:
             self.log.error(
-                "bot: live stream %s failed %d times in a row, giving up",
+                "bot: stream %s failed %d times in a row, giving up",
                 item.format_debug_string(),
                 self._live_reconnect_attempts,
             )
-            self.send_channel_msg(tr("live_ended", item=escape(item.format_title())))
+            self.send_channel_msg(tr(
+                "live_ended" if item.is_live else "unable_play",
+                item=escape(item.format_title()),
+            ))
             self.playlist.remove_by_id(music_wrapper.id)
             self.cache.free_and_delete(music_wrapper.id)
             self._live_reconnect_attempts = 0
             return False
 
-        try:
-            item.refresh_live_stream()
-        except PreparationFailedError as e:
-            self.log.info("bot: live stream ended: %s", item.format_debug_string())
-            if e.msg:
-                self.send_channel_msg(e.msg)
-            self.playlist.remove_by_id(music_wrapper.id)
-            self.cache.free_and_delete(music_wrapper.id)
-            self._live_reconnect_attempts = 0
-            return False
+        if item.is_live:
+            start_from = 0.0
+            refresh = item.refresh_live_stream
+        elif os.path.exists(item.path):
+            # Hybrid cache download finished: resume from the local file,
+            # no re-resolution needed.
+            start_from = self.playhead
+            refresh = None
+        else:
+            start_from = self.playhead
+            refresh = item.refresh_stream_url
+
+        if refresh is not None:
+            try:
+                refresh()
+            except PreparationFailedError as e:
+                self.log.info("bot: stream ended: %s", item.format_debug_string())
+                if e.msg:
+                    self.send_channel_msg(e.msg)
+                self.playlist.remove_by_id(music_wrapper.id)
+                self.cache.free_and_delete(music_wrapper.id)
+                self._live_reconnect_attempts = 0
+                return False
 
         # The user may have skipped/stopped while we were re-resolving:
         # do not override their intent.
@@ -810,12 +876,13 @@ class MumbleBot:
         ):
             return False
 
-        self.log.info("bot: relaunching live stream %s", item.format_debug_string())
+        self.log.info("bot: relaunching stream %s", item.format_debug_string())
         self.read_pcm_size = 0
         self.song_start_at = -1
-        self.playhead = 0
+        self.playhead = start_from
         self.last_ffmpeg_err = ""
-        self.launch_music(music_wrapper, 0)
+        # Do not re-announce "Playing ..." on reconnects: same track.
+        self.launch_music(music_wrapper, start_from, announce=False)
         return True
 
     def async_download_next(self) -> None:
@@ -957,27 +1024,23 @@ class MumbleBot:
                 self.thread = None
                 # bot is not paused, but ffmpeg thread has gone.
                 # indicate that last song has finished, or the bot just resumed from pause, or something is wrong.
-                live_attempted = False
-                current = self.playlist.current_item()
-                if (
-                    current is not None
-                    and not self.wait_for_ready
-                    and not self.live_reconnect_blocked
-                    and self._is_live_item(current)
-                ):
-                    # A live broadcast's ffmpeg died (broadcast ended, stream
+                stream_attempted = False
+                current = self._current_stream_item()
+                if current is not None:
+                    # A streamed item's ffmpeg died (broadcast ended, stream
                     # URL expired, network hiccup): try to re-resolve the
                     # stream and keep playing the same item.
-                    live_attempted = True
-                    if self._try_relaunch_live(current):
+                    stream_attempted = True
+                    if self._try_relaunch_stream(current):
                         continue
-                    # Permanent failure: the item was already removed and the
-                    # user notified. Clear stale error state and fall through
-                    # to the normal next-song logic.
+                    # Permanent failure or natural track end: clear stale
+                    # error state and fall through to the normal next-song
+                    # logic (the item was already removed and the user
+                    # notified on permanent failure).
                     self.last_ffmpeg_err = ""
 
                 if (
-                    not live_attempted
+                    not stream_attempted
                     and self.read_pcm_size < self.pcm_buffer_size
                     and self.playlist.current_index != -1
                     and self.last_ffmpeg_err

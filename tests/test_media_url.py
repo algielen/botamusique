@@ -4,6 +4,7 @@ from configparser import ConfigParser
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 import yt_dlp
 
 from botamusique.constants import load_lang
@@ -12,14 +13,21 @@ from botamusique.media.url import URLItem
 
 load_lang("en_US")
 
+# Captured at import time, before the conftest autouse fixture replaces the
+# probe with a no-network stub; probe tests restore it via monkeypatch.
+_REAL_PROBE = URLItem._probe_stream_url
 
-def make_item(url="https://soundcloud.com/artist/track"):
+
+def make_item(url="https://soundcloud.com/artist/track", extra_config=None):
     config = ConfigParser()
     config.add_section("bot")
     config.set("bot", "tmp_folder", "/tmp/botamusique_test/")
     config.set("bot", "tmp_folder_max_size", "10")
     config.set("bot", "max_track_duration", "60")
     config.set("bot", "download_attempts", "1")
+    if extra_config:
+        for key, value in extra_config.items():
+            config.set("bot", key, value)
     config.add_section("debug")
     config.set("debug", "youtube_dl", "False")
     config.add_section("youtube_dl")
@@ -107,6 +115,33 @@ def live_info(**overrides):
         "live_status": "is_live",
         "url": "https://example.com/live/playlist.m3u8",
         "http_headers": {"User-Agent": "test-agent"},
+    }
+    info.update(overrides)
+    return info
+
+
+def vod_info(**overrides):
+    """Info dict as yt-dlp returns it for a regular (non-live) video,
+    without a 'format' option (no top-level 'url', formats list present)."""
+    info = {
+        "duration": 635,
+        "title": "Regular Video",
+        "is_live": False,
+        "live_status": "not_live",
+        "formats": [
+            {"format_id": "139", "url": "https://example.com/139.m4a", "abr": 48.8,
+             "acodec": "mp4a.40.5", "vcodec": "none", "protocol": "https",
+             "http_headers": {"User-Agent": "test-agent"}},
+            {"format_id": "250", "url": "https://example.com/250.webm", "abr": 65.4,
+             "acodec": "opus", "vcodec": "none", "protocol": "https"},
+            {"format_id": "140", "url": "https://example.com/140.m4a", "abr": 129.5,
+             "acodec": "mp4a.40.2", "vcodec": "none", "protocol": "https"},
+            {"format_id": "251", "url": "https://example.com/251.webm", "abr": 128.7,
+             "acodec": "opus", "vcodec": "none", "protocol": "https"},
+            # video+audio combined format: must not be picked for audio
+            {"format_id": "18", "url": "https://example.com/18.mp4", "abr": None,
+             "acodec": "mp4a.40.2", "vcodec": "avc1.42001E", "protocol": "https"},
+        ],
     }
     info.update(overrides)
     return info
@@ -314,3 +349,374 @@ def test_non_live_item_unaffected():
     assert item.stream_url == ""
     assert item.display_type() == "URL"
     assert "[LIVE]" not in item.format_song_string("alice")
+
+
+# -----------------------
+# VOD streaming (option B)
+# -----------------------
+
+def test_vod_stream_mode_when_enabled():
+    item = make_item("https://www.youtube.com/watch?v=vod123",
+                     extra_config={"stream_urls": "true", "stream_urls_cache": "false"})
+    with mock_ydl_info(vod_info()):
+        assert item.validate() is True
+    assert item.is_live is False
+    assert item.stream_vod is True
+    assert item.duration == 635  # real duration kept (max_track_duration applies)
+    # no bitrate target: manual best-audio pick (highest abr = 140)
+    assert item.stream_url == "https://example.com/140.m4a"
+    assert item.prefers_stream() is True
+
+    assert item.prepare() is True
+    assert item.ready == "yes"
+    assert item.is_ready() is True
+    assert item.uri() == "https://example.com/140.m4a"
+
+
+def test_vod_stream_mode_off_by_default():
+    item = make_item("https://www.youtube.com/watch?v=vod123")
+    with mock_ydl_info(vod_info()):
+        assert item.validate() is True
+    assert item.stream_vod is False
+    assert item.stream_url == ""
+    assert item.prefers_stream() is False
+    assert item.uri() == item.path
+
+
+def test_vod_stream_prefers_cache_file_once_downloaded():
+    item = make_item("https://www.youtube.com/watch?v=vod123",
+                     extra_config={"stream_urls": "true", "stream_urls_cache": "false"})
+    with mock_ydl_info(vod_info()):
+        item.validate()
+    item.prepare()
+    assert item.prefers_stream() is True
+    with patch("botamusique.media.url.os.path.exists", return_value=True):
+        assert item.prefers_stream() is False
+        assert item.uri() == item.path
+        assert item.is_ready() is True
+
+
+def test_vod_stream_dict_roundtrip_persists_mode():
+    item = make_item("https://www.youtube.com/watch?v=vod123",
+                     extra_config={"stream_urls": "true", "stream_urls_cache": "false"})
+    with mock_ydl_info(vod_info()):
+        item.validate()
+    item.prepare()
+    d = item.to_dict()
+    assert d["stream_vod"] is True
+    assert "stream_url" not in d
+    restored = URLItem.from_dict(d, "/tmp/botamusique_test/", item.config, item.settings_db)
+    assert restored.stream_vod is True
+    assert restored.stream_url == ""
+
+
+def test_vod_stream_refresh_stream_url():
+    item = make_item("https://www.youtube.com/watch?v=vod123",
+                     extra_config={"stream_urls": "true", "stream_urls_cache": "false"})
+    with mock_ydl_info(vod_info()):
+        item.validate()
+    item.prepare()
+    old_url = item.stream_url
+
+    new_info = vod_info(formats=[
+        {"format_id": "140", "url": "https://example.com/renewed.m4a", "abr": 129.5,
+         "acodec": "mp4a.40.2", "vcodec": "none", "protocol": "https"},
+    ])
+    with mock_ydl_info(new_info):
+        assert item.refresh_stream_url() is True
+    assert item.stream_url == "https://example.com/renewed.m4a"
+    assert item.stream_url != old_url
+    assert item.ready == "yes"
+
+
+def test_vod_stream_refresh_fails_cleanly_on_error():
+    item = make_item("https://www.youtube.com/watch?v=vod123",
+                     extra_config={"stream_urls": "true", "stream_urls_cache": "false"})
+    with mock_ydl_info(vod_info()):
+        item.validate()
+    item.prepare()
+    err = yt_dlp.utils.DownloadError("HTTP Error 403: Forbidden")
+    with mock_ydl(err):
+        with pytest.raises(PreparationFailedError):
+            item.refresh_stream_url()
+
+
+def test_vod_stream_cache_starts_background_download():
+    item = make_item("https://www.youtube.com/watch?v=vod123",
+                     extra_config={"stream_urls": "true", "stream_urls_cache": "true"})
+    with mock_ydl_info(vod_info()):
+        item.validate()
+    with patch("botamusique.media.url.threading.Thread") as mock_thread:
+        assert item.prepare() is True
+    mock_thread.assert_called_once()
+    assert mock_thread.call_args.kwargs["target"] == item._download_to_cache
+    assert mock_thread.call_args.kwargs["daemon"] is True
+    mock_thread.return_value.start.assert_called_once()
+
+
+def test_vod_stream_cache_enabled_by_default():
+    # stream_urls_cache defaults to True: matches the classic
+    # download-then-cache behavior for regular videos.
+    item = make_item("https://www.youtube.com/watch?v=vod123",
+                     extra_config={"stream_urls": "true"})
+    with mock_ydl_info(vod_info()):
+        item.validate()
+    with patch("botamusique.media.url.threading.Thread") as mock_thread:
+        assert item.prepare() is True
+    mock_thread.assert_called_once()
+    assert mock_thread.call_args.kwargs["target"] == item._download_to_cache
+
+
+def test_vod_stream_no_cache_no_background_download():
+    item = make_item("https://www.youtube.com/watch?v=vod123",
+                     extra_config={"stream_urls": "true", "stream_urls_cache": "false"})
+    with mock_ydl_info(vod_info()):
+        item.validate()
+    with patch("botamusique.media.url.threading.Thread") as mock_thread:
+        assert item.prepare() is True
+    mock_thread.assert_not_called()
+
+
+def test_live_broadcast_never_cached():
+    # Even with stream_urls_cache enabled, live broadcasts (YouTube live,
+    # Twitch, ...) must not be downloaded to the cache.
+    item = make_item("https://www.youtube.com/watch?v=live123",
+                     extra_config={"stream_urls_cache": "true"})
+    with mock_ydl_info(live_info()):
+        item.validate()
+    assert item.is_live is True
+    assert item._cache_enabled() is False
+    with patch("botamusique.media.url.threading.Thread") as mock_thread:
+        assert item.prepare() is True
+    mock_thread.assert_not_called()
+
+
+# -----------------------
+# Bitrate-based format selection
+# -----------------------
+
+def test_bitrate_selection_picks_lowest_format_above_target():
+    # target 50 kbps: formats above are 250 (65.4), 140 (129.5), 251 (128.7)
+    # -> lowest above target = 250
+    item = make_item(extra_config={"audio_bitrate": "50000"})
+    with mock_ydl_info(vod_info()):
+        assert item.validate() is True
+    assert item.audio_format_id == "250"
+
+
+def test_bitrate_selection_falls_back_to_best_when_nothing_reaches_target():
+    # target 200 kbps: no format reaches it -> best available (140, 129.5)
+    item = make_item(extra_config={"audio_bitrate": "200000"})
+    with mock_ydl_info(vod_info()):
+        assert item.validate() is True
+    assert item.audio_format_id == "140"
+
+
+def test_bitrate_selection_ignores_video_formats():
+    # format 18 has audio+video and no abr: never selected
+    item = make_item(extra_config={"audio_bitrate": "1000"})
+    with mock_ydl_info(vod_info()):
+        assert item.validate() is True
+    assert item.audio_format_id == "139"  # lowest abr above 1 kbps, audio-only
+
+
+def test_no_bitrate_target_keeps_legacy_behavior():
+    item = make_item()  # no audio_bitrate config -> 0 -> unknown
+    with mock_ydl_info(vod_info()):
+        assert item.validate() is True
+    assert item.audio_format_id is None
+
+
+def test_bitrate_selection_drives_stream_url():
+    item = make_item(extra_config={"stream_urls": "true", "audio_bitrate": "50000"})
+    with mock_ydl_info(vod_info()):
+        assert item.validate() is True
+    assert item.audio_format_id == "250"
+    assert item.stream_url == "https://example.com/250.webm"
+
+
+def test_download_uses_bitrate_selected_format():
+    item = make_item(extra_config={"audio_bitrate": "50000"})
+    with mock_ydl_info(vod_info()):
+        item.validate()
+    assert item.audio_format_id == "250"
+    item.ready = "validated"
+    err = yt_dlp.utils.DownloadError("boom")
+    with mock_ydl(err) as mocked:
+        with pytest.raises(PreparationFailedError):
+            item.prepare()
+    ydl_opts = mocked.call_args[0][0]
+    assert ydl_opts["format"] == "250"
+
+
+def test_download_legacy_format_without_bitrate_target():
+    item = make_item()
+    with mock_ydl_info(vod_info()):
+        item.validate()
+    assert item.audio_format_id is None
+    item.ready = "validated"
+    err = yt_dlp.utils.DownloadError("boom")
+    with mock_ydl(err) as mocked:
+        with pytest.raises(PreparationFailedError):
+            item.prepare()
+    ydl_opts = mocked.call_args[0][0]
+    assert ydl_opts["format"] == "bestaudio/best"
+
+
+# -----------------------
+# Stream URL probing (PO-token 403s)
+# -----------------------
+
+def test_probe_stream_url_accepts_2xx_and_rejects_403(monkeypatch):
+    monkeypatch.setattr(URLItem, "_probe_stream_url", _REAL_PROBE)
+    item = make_item()
+    seen_headers = []
+
+    class FakeResponse:
+        def __init__(self, status):
+            self.status_code = status
+        def close(self):
+            pass
+
+    def fake_get(url, headers=None, timeout=None, stream=None):
+        seen_headers.append(dict(headers or {}))
+        return FakeResponse(206 if "good" in url else 403)
+
+    monkeypatch.setattr("botamusique.media.url.requests.get", fake_get)
+    assert item._probe_stream_url("https://x/good", {"User-Agent": "ua"}) is True
+    assert item._probe_stream_url("https://x/bad", {}) is False
+    # the probe sends the ffmpeg headers plus a Range header
+    assert seen_headers[0]["User-Agent"] == "ua"
+    assert seen_headers[0]["Range"] == "bytes=0-1023"
+
+
+def test_probe_stream_url_returns_false_on_network_error(monkeypatch):
+    monkeypatch.setattr(URLItem, "_probe_stream_url", _REAL_PROBE)
+    item = make_item()
+
+    def fake_get(*args, **kwargs):
+        raise requests.ConnectionError("down")
+
+    monkeypatch.setattr("botamusique.media.url.requests.get", fake_get)
+    assert item._probe_stream_url("https://x/any", {}) is False
+
+
+def test_select_stream_skips_403_formats(monkeypatch):
+    """TVHTML5-style formats 403 for ffmpeg: the next working candidate wins."""
+    item = make_item(extra_config={"stream_urls": "true", "audio_bitrate": "50000"})
+
+    def fake_probe(self, url, headers):
+        # 250/251/140 are the TVHTML5-style formats in vod_info()
+        return not any(tag in url for tag in ("250.webm", "251.webm", "140.m4a"))
+
+    monkeypatch.setattr(URLItem, "_probe_stream_url", fake_probe)
+    with mock_ydl_info(vod_info()):
+        assert item.validate() is True
+    # bitrate pick was 250 (65.4 kbps) but it 403s -> next working: 139
+    assert item.audio_format_id == "250"
+    assert item.stream_url == "https://example.com/139.m4a"
+    assert item.stream_vod is True
+
+
+def test_vod_falls_back_to_download_when_nothing_streamable(monkeypatch):
+    """No format probes OK (all PO-token protected): classic download mode."""
+    monkeypatch.setattr(URLItem, "_probe_stream_url", lambda self, url, headers: False)
+    item = make_item(extra_config={"stream_urls": "true", "audio_bitrate": "50000"})
+    with mock_ydl_info(vod_info()):
+        assert item.validate() is True
+    assert item.stream_vod is False
+    assert item.stream_url == ""
+    assert item.duration == 635
+    assert item.ready == "validated"
+    assert item.prefers_stream() is False
+
+
+def multi_dub_info(**overrides):
+    """Info dict for a video with YouTube auto-dub audio tracks.
+
+    Mirrors the real structure observed on auto-dubbed videos: every dubbed
+    language is a separate format (format_id suffix per track), the original
+    track carries the video's language, and dubs can have lower OR higher
+    bitrates than the original.
+    """
+    info = {
+        "duration": 635,
+        "title": "Multi-track Video",
+        "is_live": False,
+        "live_status": "not_live",
+        "language": "en-US",
+        "formats": [
+            # dub above target with LOWER abr than the original above target
+            {"format_id": "140-0", "url": "https://example.com/140-0.m4a", "abr": 80.0,
+             "language": "fr-FR", "acodec": "mp4a.40.2", "vcodec": "none", "protocol": "https"},
+            # original above target
+            {"format_id": "251-18", "url": "https://example.com/251-18.webm", "abr": 107.5,
+             "language": "en-US", "acodec": "opus", "vcodec": "none", "protocol": "https"},
+            # original below target
+            {"format_id": "139-18", "url": "https://example.com/139-18.m4a", "abr": 48.8,
+             "language": "en-US", "acodec": "mp4a.40.5", "vcodec": "none", "protocol": "https"},
+            # dub below target, early in list order (the bitrate-only trap)
+            {"format_id": "139-0", "url": "https://example.com/139-0.m4a", "abr": 48.8,
+             "language": "ar", "acodec": "mp4a.40.5", "vcodec": "none", "protocol": "https"},
+            # dub above target with the highest abr
+            {"format_id": "251-0", "url": "https://example.com/251-0.webm", "abr": 130.0,
+             "language": "de-DE", "acodec": "opus", "vcodec": "none", "protocol": "https"},
+        ],
+    }
+    info.update(overrides)
+    return info
+
+
+def test_audio_lang_rank():
+    info = {"language": "en-US"}
+    assert URLItem._audio_lang_rank(info, {"language": "en-US"}) == 0
+    assert URLItem._audio_lang_rank(info, {"language": "en"}) == 0       # base match
+    assert URLItem._audio_lang_rank(info, {"language": "en-GB"}) == 0    # base match
+    assert URLItem._audio_lang_rank(info, {"language": "fr-FR"}) == 2
+    assert URLItem._audio_lang_rank(info, {}) == 1                        # unknown language
+    # No original language known -> no ranking possible, all equal
+    assert URLItem._audio_lang_rank({}, {"language": "fr-FR"}) == 0
+    assert URLItem._audio_lang_rank({"language": None}, {"language": "x"}) == 0
+
+
+def test_select_audio_format_prefers_original_language_over_bitrate():
+    """A dub with a better bitrate match must not beat the original track."""
+    # Target 76.4k: the French dub (80k) is the closest above target, but the
+    # original English track (107.5k) must win on language.
+    item = make_item(extra_config={"audio_bitrate": "76400"})
+    assert item._select_audio_format(multi_dub_info()) == "251-18"
+
+    # Target 115k: nothing original reaches it; the original below target
+    # (107.5k) must still beat the German dub above target (130k).
+    item = make_item(extra_config={"audio_bitrate": "115000"})
+    assert item._select_audio_format(multi_dub_info()) == "251-18"
+
+
+def test_stream_candidates_prefer_original_language():
+    """Candidate order: chosen original first, then originals, then dubs."""
+    item = make_item(extra_config={"stream_urls": "true", "stream_urls_cache": "false",
+                                   "audio_bitrate": "76400"})
+    info = multi_dub_info()
+    item.audio_format_id = item._select_audio_format(info)
+    assert item.audio_format_id == "251-18"
+
+    candidates = item._stream_candidates(info)
+    urls = [url for url, _headers in candidates]
+    assert urls == [
+        "https://example.com/251-18.webm",  # chosen (original, above target)
+        "https://example.com/139-18.m4a",   # original below target, before any dub
+        "https://example.com/140-0.m4a",    # dubs after all originals
+        "https://example.com/251-0.webm",
+        "https://example.com/139-0.m4a",
+    ]
+
+
+def test_validate_on_multi_dub_video_selects_original_track():
+    """End to end at item level: validate picks the original-language track."""
+    item = make_item(extra_config={"stream_urls": "true", "stream_urls_cache": "false",
+                                   "audio_bitrate": "76400"})
+    with mock_ydl_info(multi_dub_info()):
+        assert item.validate() is True
+    assert item.audio_format_id == "251-18"
+    assert item.stream_vod is True
+    assert item.stream_url == "https://example.com/251-18.webm"

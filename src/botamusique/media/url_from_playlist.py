@@ -87,6 +87,8 @@ class PlaylistURLItem(URLItem):
         instance.thumbnail = d['thumbnail']
         instance.downloading = False
         instance.is_live = d.get('is_live', False)
+        instance.stream_vod = d.get('stream_vod', False)
+        instance.audio_format_id = None
         instance.stream_url = ""
         instance.stream_headers = {}
         # PlaylistURLItem fields
