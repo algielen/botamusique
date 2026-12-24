@@ -110,8 +110,10 @@ class _Pin:
                 pass
             self.fd = None
         if self.handles:
+            # Invariant: handles are only ever populated on Windows, where self.kernel
+            # is set at the same time (see _open_chain); ty cannot correlate the two.
             for handle in reversed(self.handles):
-                self.kernel.CloseHandle(handle)
+                self.kernel.CloseHandle(handle)  # ty: ignore[missing-union-attribute]
             self.handles = []
 
 
@@ -286,7 +288,9 @@ class LocalFiles:
             if pin.fd is not None:
                 # leaf sanitized by relative_parts, opened via pinned dir FD with O_NOFOLLOW
                 # codeql[py/path-injection]
-                fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=pin.fd)
+                # O_NOFOLLOW/O_NONBLOCK/dir_fd are POSIX-only; this path only runs on
+                # Linux (ty checks against the Windows os stubs on dev machines).
+                fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=pin.fd)  # ty: ignore[missing-attribute]
                 try:
                     info = os.fstat(fd)
                     if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1

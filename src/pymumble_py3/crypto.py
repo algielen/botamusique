@@ -1,7 +1,7 @@
 import struct
 import time
 from math import ceil
-from typing import Tuple
+from typing import Any, Tuple
 
 from Crypto.Cipher import AES
 from Crypto.Random import get_random_bytes
@@ -62,8 +62,8 @@ class CryptStateOCB2:
         self.tLastGood = 0
 
         self._raw_key = get_random_bytes(AES_KEY_SIZE_BYTES)
-        self._encrypt_iv = get_random_bytes(AES_BLOCK_SIZE)
-        self._decrypt_iv = get_random_bytes(AES_BLOCK_SIZE)
+        self._encrypt_iv = bytearray(get_random_bytes(AES_BLOCK_SIZE))
+        self._decrypt_iv = bytearray(get_random_bytes(AES_BLOCK_SIZE))
         self._aes = None
         self.decrypt_history = bytearray(0x100)
 
@@ -83,7 +83,7 @@ class CryptStateOCB2:
         return self._encrypt_iv
 
     @encrypt_iv.setter
-    def encrypt_iv(self, eiv: bytearray):
+    def encrypt_iv(self, eiv: bytes | bytearray):
         if len(eiv) != AES_BLOCK_SIZE:
             raise Exception('encrypt_iv wrong length')
         self._encrypt_iv = bytearray(eiv)
@@ -93,7 +93,7 @@ class CryptStateOCB2:
         return self._decrypt_iv
 
     @decrypt_iv.setter
-    def decrypt_iv(self, div: bytearray):
+    def decrypt_iv(self, div: bytes | bytearray):
         if len(div) != AES_BLOCK_SIZE:
             raise Exception('decrypt_iv has wrong length')
         self._decrypt_iv = bytearray(div)
@@ -106,7 +106,7 @@ class CryptStateOCB2:
         self.encrypt_iv = get_random_bytes(AES_BLOCK_SIZE)
         self.decrypt_iv = get_random_bytes(AES_BLOCK_SIZE)
 
-    def set_key(self, raw_key: bytes, encrypt_iv: bytearray, decrypt_iv: bytearray):
+    def set_key(self, raw_key: bytes, encrypt_iv: bytes | bytearray, decrypt_iv: bytes | bytearray):
         """
         Set new keys
 
@@ -140,7 +140,7 @@ class CryptStateOCB2:
         head = bytes((eiv[0], *tag[:3]))
         return head + dst
 
-    def decrypt(self, source: bytes, len_plain: int) -> bytes:
+    def decrypt(self, source: bytes | bytearray, len_plain: int) -> bytes:
         """
         Decrypt a message
 
@@ -228,8 +228,8 @@ class CryptStateOCB2:
         return dst
 
 
-def ocb_encrypt(aes: object,
-                plain: bytes,
+def ocb_encrypt(aes: Any,
+                plain: bytes | bytearray,
                 nonce: bytes,
                 *,
                 insecure=False,
@@ -284,11 +284,11 @@ def ocb_encrypt(aes: object,
     delta = xor(delta, S2(delta))
     tag = aes.encrypt(xor(delta, checksum))
 
-    return encrypted, tag
+    return bytes(encrypted), tag
 
 
-def ocb_decrypt(aes: object,
-                encrypted: bytes,
+def ocb_decrypt(aes: Any,
+                encrypted: bytes | bytearray,
                 nonce: bytes,
                 len_plain: int,
                 *,
@@ -348,7 +348,7 @@ def ocb_decrypt(aes: object,
 
     delta = xor(delta, S2(delta))
     tag = aes.encrypt(xor(delta, checksum))
-    return plain, tag
+    return bytes(plain), tag
 
 
 def increment_iv(iv: bytearray, start: int = 0) -> bytearray:
@@ -367,7 +367,7 @@ def decrement_iv(iv: bytearray, start: int = 0) -> bytearray:
     return iv
 
 
-def xor(a: bytes, b: bytes) -> bytes:
+def xor(a: bytes | bytearray, b: bytes | bytearray) -> bytes:
     return bytes(aa ^ bb for aa, bb in zip(a, b))
 
 

@@ -6,6 +6,7 @@ from io import BytesIO
 from typing import Any
 
 import mutagen
+import mutagen.flac
 from PIL import Image
 
 from botamusique import util
@@ -173,7 +174,7 @@ class FileItem(BaseItem):
 
     @staticmethod
     def _prepare_thumbnail(im: Image.Image) -> str:
-        im.thumbnail((100, 100), Image.LANCZOS)
+        im.thumbnail((100, 100), Image.Resampling.LANCZOS)
         buffer = BytesIO()
         im = im.convert('RGB')
         im.save(buffer, format="JPEG")

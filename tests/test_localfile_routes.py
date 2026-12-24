@@ -30,7 +30,7 @@ def local_web(tmp_path, monkeypatch):
     music_db.query_music.side_effect = lambda condition: rows.copy()
     bot = SimpleNamespace(music_folder=str(root), config=config, db=db, music_db=music_db,
                           cache=MagicMock(), playlist=MagicMock())
-    web_interface = interface.WebInterface(bot)
+    web_interface = interface.WebInterface(bot)  # ty: ignore[invalid-argument-type] -- SimpleNamespace test double for MumbleBot
     monkeypatch.setattr(FileItem, '_duration', lambda self: 10)
     app = Flask(__name__)
     app.add_url_rule('/upload', view_func=web_interface.upload, methods=['POST'])

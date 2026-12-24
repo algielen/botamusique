@@ -22,6 +22,7 @@ from typing import Any
 
 import requests
 import yt_dlp as youtube_dl
+import yt_dlp.version  # explicit: code below accesses youtube_dl.version.__version__
 
 from botamusique.database import SettingsDatabase
 from botamusique.localfiles import LocalFiles, UnsafePath, is_reparse

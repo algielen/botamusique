@@ -26,12 +26,14 @@ def main() -> None:
     env_verbose: object = os.getenv('BAM_VERBOSE') is not None
     env_host: str | None = os.getenv('BAM_MUMBLE_SERVER')
     env_password: str | None = os.getenv('BAM_MUMBLE_PASSWORD')
-    env_port: int | None = int(os.getenv('BAM_MUMBLE_PORT')) if os.getenv('BAM_MUMBLE_PORT') else None
+    env_port_str = os.getenv('BAM_MUMBLE_PORT')
+    env_port: int | None = int(env_port_str) if env_port_str else None
     env_user: str | None = os.getenv('BAM_USER')
     env_tokens: str | None = os.getenv('BAM_TOKENS')
     env_channel: str | None = os.getenv('BAM_CHANNEL')
     env_certificate: str | None = os.getenv('BAM_CERTIFICATE')
-    env_bandwidth: int | None = int(os.getenv('BAM_BANDWIDTH')) if os.getenv('BAM_BANDWIDTH') else None
+    env_bandwidth_str = os.getenv('BAM_BANDWIDTH')
+    env_bandwidth: int | None = int(env_bandwidth_str) if env_bandwidth_str else None
 
     supported_languages: list[Any] = util.get_supported_language()
 
@@ -273,7 +275,7 @@ def start_web_interface(addr: str, port: int, bot: MumbleBot) -> None:
     werkzeug_logger.propagate = False
     logfile = util.solve_filepath(bot.config.get('webinterface', 'web_logfile'))
     if logfile:
-        handler = logging.handlers.RotatingFileHandler(logfile, mode='a', maxBytes=10240, backupCount=3)  # Rotate after 10KB, leave 3 old logs
+        handler = RotatingFileHandler(logfile, mode='a', maxBytes=10240, backupCount=3)  # Rotate after 10KB, leave 3 old logs
     else:
         handler = logging.StreamHandler()
 

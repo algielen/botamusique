@@ -228,7 +228,10 @@ class SettingsDatabase:
     def getint(self, section: str, option: str, **kwargs: Any) -> int:
         return int(self.get(section, option, **kwargs))
 
-    def set(self, section: str, option: str, value: str) -> None:
+    def set(self, section: str, option: str, value: str | int | float | bool | None) -> None:
+        # sqlite3 binds str/int/float/bool/None natively; TEXT column affinity stores
+        # numbers as their text representation and None as NULL (used by the ban lists
+        # as an "option exists" marker, checked via has_option()).
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
         cursor.execute("INSERT OR REPLACE INTO botamusique (section, option, value) "

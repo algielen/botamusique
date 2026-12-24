@@ -11,12 +11,13 @@ from typing import Any
 import regex
 from pyradios import RadioBrowser
 
-import pymumble_py3 as pymumble
-from botamusique import media, util
+from pymumble_py3 import pymumble_constants
+from botamusique import util
 from botamusique.constants import commands
 from botamusique.constants import tr_cli as tr
 from botamusique.database import Condition, MusicDatabase, SettingsDatabase
 from botamusique.localfiles import LocalFiles, UnsafePath, is_safe_dir
+from botamusique.media import playlist
 from botamusique.media.cache import CachedItemWrapper
 from botamusique.media.url_from_playlist import get_playlist_info
 from botamusique.mumbleBot import MumbleBot
@@ -984,7 +985,7 @@ def cmd_ducking(
         bot.is_ducking = True
         bot.db.set("bot", "ducking", True)
         bot.mumble.callbacks.set_callback(
-            pymumble.pymumble_constants.PYMUMBLE_CLBK_SOUNDRECEIVED,
+            pymumble_constants.PYMUMBLE_CLBK_SOUNDRECEIVED,
             bot.ducking_sound_received,
         )
         bot.mumble.set_receive_sound(True)
@@ -1126,7 +1127,7 @@ class _RegexTimeout(Exception):
 
 def _compile_user_pattern(
     bot: MumbleBot, text: Any, parameter: str
-) -> regex.Pattern | None:
+) -> regex.Pattern | None:  # ty: ignore[invalid-type-form] -- the regex package ships no type stubs (no py.typed)
     """Compile the user-supplied filter. Interpreted as regex only when
     allow_user_regex is enabled; otherwise matched as a literal substring."""
     if not parameter:
@@ -1143,7 +1144,7 @@ def _compile_user_pattern(
         raise _PatternRejected
 
 
-def _user_search(pattern: regex.Pattern, text: str) -> regex.Match | None:
+def _user_search(pattern: regex.Pattern, text: str) -> regex.Match | None:  # ty: ignore[invalid-type-form] -- the regex package ships no type stubs (no py.typed)
     """pattern.search with a hard timeout so a catastrophic user pattern
     cannot block the bot; raises _RegexTimeout on timeout."""
     try:
@@ -1408,7 +1409,7 @@ def cmd_mode(
         bot.send_msg(tr("unknown_mode", mode=escape(parameter)), text)
     else:
         bot.db.set("playlist", "playback_mode", parameter)
-        bot.playlist = media.playlist.get_playlist(
+        bot.playlist = playlist.get_playlist(
             parameter,
             bot.cache,
             bot.db,

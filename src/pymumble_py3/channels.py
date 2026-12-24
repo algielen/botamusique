@@ -177,7 +177,7 @@ class Channel(dict):
         """Store the permission bitmask reported by the server for this channel."""
         self.permissions = permissions
 
-    def has_permission(self, permission: int) -> bool:
+    def has_permission(self, permission: int) -> bool | None:
         """Return True if the bot has the given permission bit in this channel.
 
         Returns None if permissions have not been received yet.
