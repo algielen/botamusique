@@ -22,6 +22,7 @@ from botamusique.media.item import (
     PreparationFailedError,
     ValidationFailedError,
 )
+from botamusique.mumble_html import format_title_html
 from botamusique.url_policy import (
     URLPolicyError,
     canonicalize_url,
@@ -215,7 +216,7 @@ class URLItem(BaseItem):
             # A live broadcast is played while it is happening.
             if not self.stream_url and not self.pipe_mode:
                 self.ready = 'failed'
-                raise PreparationFailedError(tr('live_ended', item=self.format_title()))
+                raise PreparationFailedError(tr('live_ended', item=format_title_html(self)))
             self.ready = 'yes'
             self.version += 1  # notify wrapper to save me
             return True
@@ -225,7 +226,7 @@ class URLItem(BaseItem):
             # future plays use the local file.
             if not self.stream_url and not self.pipe_mode and not os.path.exists(self.path):
                 self.ready = 'failed'
-                raise PreparationFailedError(tr('unable_download', item=self.format_title()))
+                raise PreparationFailedError(tr('unable_download', item=format_title_html(self)))
             self.ready = 'yes'
             self.version += 1  # notify wrapper to save me
             if self._cache_enabled() and not os.path.exists(self.path):
@@ -540,7 +541,7 @@ class URLItem(BaseItem):
             info = self._extract_info()
         except youtube_dl.utils.DownloadError as e:
             self.log.error("url: error while re-resolving live stream: %s", e)
-            raise PreparationFailedError(tr('unable_download', item=self.format_title())) from e
+            raise PreparationFailedError(tr('unable_download', item=format_title_html(self))) from e
 
         currently_live = bool(info) and (
             bool(info.get('is_live')) or info.get('live_status') == 'is_live'
@@ -549,7 +550,7 @@ class URLItem(BaseItem):
             self.stream_url = ""
             self.stream_headers = {}
             self.pipe_mode = False
-            raise PreparationFailedError(tr('live_ended', item=self.format_title()))
+            raise PreparationFailedError(tr('live_ended', item=format_title_html(self)))
 
         self.audio_format_id = self._select_audio_format(info)
         self.stream_url, self.stream_headers = self._select_stream(info)
@@ -583,9 +584,9 @@ class URLItem(BaseItem):
             info = self._extract_info()
         except youtube_dl.utils.DownloadError as e:
             self.log.error("url: error while re-resolving stream URL: %s", e)
-            raise PreparationFailedError(tr('unable_download', item=self.format_title())) from e
+            raise PreparationFailedError(tr('unable_download', item=format_title_html(self))) from e
         if not info:
-            raise PreparationFailedError(tr('unable_download', item=self.format_title()))
+            raise PreparationFailedError(tr('unable_download', item=format_title_html(self)))
         self.audio_format_id = self._select_audio_format(info)
         self.stream_url, self.stream_headers = self._select_stream(info)
         if not self.stream_url:
@@ -692,8 +693,8 @@ class URLItem(BaseItem):
                 self.ready = "failed"
                 self.downloading = False
                 if last_error and self._is_drm_error(last_error):
-                    raise PreparationFailedError(tr('drm_protected', item=self.format_title()))
-                raise PreparationFailedError(tr('unable_download', item=self.format_title()))
+                    raise PreparationFailedError(tr('drm_protected', item=format_title_html(self)))
+                raise PreparationFailedError(tr('unable_download', item=format_title_html(self)))
 
     def _download_to_cache(self) -> None:
         """Hybrid mode (stream_urls_cache): download the media to the cache in

@@ -24,6 +24,7 @@ from botamusique.localfiles import LocalFiles, UnsafePath, is_safe_dir
 from botamusique.media import playlist
 from botamusique.media.cache import CachedItemWrapper
 from botamusique.media.url_from_playlist import get_playlist_info
+from botamusique.mumble_html import escape_html, format_title_html
 from botamusique.mumbleBot import MumbleBot
 from botamusique.url_policy import URLPolicyError, canonicalize_url, check_url
 from pymumble_py3 import pymumble_constants
@@ -825,7 +826,7 @@ def cmd_rb_play(
 
         msg += (
             "<table><tr><th>ID</th><th>Station Name</th><th>Genre</th><th>Codec/Bitrate</th><th>Country</th><th>Homepage</th></tr>"
-            + f"<tr><td>{parameter}</td><td>{stationname}</td><td>{genre}</td><td>{codec}/{bitrate}</td><td>{country}</td><td>{homepage}</td></tr></table>"
+            + f"<tr><td>{escape_html(parameter)}</td><td>{escape_html(stationname)}</td><td>{escape_html(genre)}</td><td>{escape_html(codec)}/{escape_html(bitrate)}</td><td>{escape_html(country)}</td><td>{escape_html(homepage)}</td></tr></table>"
         )
         log.debug(f"cmd: Added station to playlist {stationname}")
         bot.send_msg(msg, text)
@@ -1424,11 +1425,15 @@ def cmd_queue(
         for i, music in enumerate(bot.playlist):
             tags = ""
             if len(music.item().tags) > 0:
-                tags = "<sup>{}</sup>".format(", ".join(music.item().tags))
+                tags = "<sup>{}</sup>".format(
+                    ", ".join(escape_html(tag) for tag in music.item().tags)
+                )
+            title = format_title_html(music.item())
+            display_type = escape_html(music.display_type())
             if i == bot.playlist.current_index:
-                newline = f"<b style='color:orange'>{i + 1} ({music.display_type()}) {music.format_title()} </b> {tags}"
+                newline = f"<b style='color:orange'>{i + 1} ({display_type}) {title} </b> {tags}"
             else:
-                newline = f"<b>{i + 1}</b> ({music.display_type()}) {music.format_title()} {tags}"
+                newline = f"<b>{i + 1}</b> ({display_type}) {title} {tags}"
 
             msgs.append(newline)
 
