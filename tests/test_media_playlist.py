@@ -232,6 +232,64 @@ class TestRemove:
 
 
 # ---------------------------------------------------------------------------
+# remove + next (regression: handover A2 — removing the current item must not
+# make next() skip the track that takes its place)
+# ---------------------------------------------------------------------------
+
+class TestRemoveCurrentThenNext:
+    def test_repeat_remove_current_then_next_plays_displaced_track(self, repeat_playlist, mock_cache):
+        wrappers = _add_items(repeat_playlist, mock_cache, 4)
+        repeat_playlist.current_index = 1  # playing wrappers[1]
+        repeat_playlist.remove(1)           # remove the current item
+        nxt = repeat_playlist.next()
+        assert nxt is wrappers[2]           # NOT wrappers[3] (skip) or wrappers[0] (wrap)
+
+    def test_repeat_remove_current_steps_index_back(self, repeat_playlist, mock_cache):
+        _add_items(repeat_playlist, mock_cache, 3)
+        repeat_playlist.current_index = 1
+        repeat_playlist.remove(1)
+        assert repeat_playlist.current_index == 0
+
+    def test_remove_by_id_on_current_then_next(self, repeat_playlist, mock_cache):
+        """remove_by_id (used by the bot's error paths) has no caller-side
+        index workaround, so remove() itself must handle the current item."""
+        wrappers = _add_items(repeat_playlist, mock_cache, 4)
+        repeat_playlist.current_index = 1
+        repeat_playlist.remove_by_id(wrappers[1].id)
+        nxt = repeat_playlist.next()
+        assert nxt is wrappers[2]
+
+    def test_remove_last_current_keeps_index_in_bounds(self, repeat_playlist, mock_cache):
+        """Removing the last item while it is current must not leave
+        current_index pointing past the end of the list."""
+        wrappers = _add_items(repeat_playlist, mock_cache, 2)
+        repeat_playlist.current_index = 1
+        repeat_playlist.remove(1)
+        assert repeat_playlist.current_index == 0
+        assert repeat_playlist.current_item() is wrappers[0]
+
+    def test_oneshot_remove_current_then_next(self, oneshot, mock_cache):
+        """In one-shot mode next() consumes the current item; after an external
+        removal of the current item it must not consume the displaced track."""
+        wrappers = _add_items(oneshot, mock_cache, 3)
+        first = oneshot.next()              # starts playing wrappers[0], index=0
+        assert first is wrappers[0]
+        oneshot.remove(0)                    # remove the current item
+        nxt = oneshot.next()
+        assert nxt is wrappers[1]           # NOT wrappers[2] (consumed unplayed)
+        assert oneshot.current_item() is wrappers[1]
+
+    def test_oneshot_natural_advance_still_consumes(self, oneshot, mock_cache):
+        """Preservation case: natural advance still consumes the finished item."""
+        wrappers = _add_items(oneshot, mock_cache, 3)
+        assert oneshot.next() is wrappers[0]
+        assert oneshot.next() is wrappers[1]
+        assert len(oneshot) == 2            # wrappers[0] consumed
+        assert oneshot.current_index == 0
+        assert oneshot.current_item() is wrappers[1]
+
+
+# ---------------------------------------------------------------------------
 # find — confirms bug: wrapper.item.id vs wrapper.item().id
 # ---------------------------------------------------------------------------
 

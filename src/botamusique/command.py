@@ -1098,18 +1098,11 @@ def cmd_remove(
             bot.send_msg(tr("removing_item", item=escape(removed.format_title())), text)
             log.info("cmd: delete from playlist: " + removed.format_debug_string())
 
+            # remove() steps current_index back itself; interrupt so the bot
+            # advances to the item that took the removed one's place.
             bot.playlist.remove(index)
-
-            if index < len(bot.playlist):
-                if not bot.is_pause:
-                    bot.interrupt()
-                    bot.playlist.current_index -= 1
-                    # then the bot will move to next item
-
-            else:  # if item deleted is the last item of the queue
-                bot.playlist.current_index -= 1
-                if not bot.is_pause:
-                    bot.interrupt()
+            if not bot.is_pause:
+                bot.interrupt()
         else:
             bot.playlist.remove(index)
 

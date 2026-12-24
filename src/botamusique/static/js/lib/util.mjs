@@ -42,6 +42,11 @@ export function getColor(string) {
 }
 
 export function setProgressBar(bar, progress, text = '') {
+  if (!Number.isFinite(progress)) {
+    // Never emit invalid CSS/ARIA values (e.g. Infinity from playhead / 0
+    // for live items without a duration); fall back to an empty bar.
+    progress = 0;
+  }
   const progPos = (-1 * (1 - progress) * bar.scrollWidth).toString();
   const progStr = (progress * 100).toString();
   bar.setAttribute('aria-valuenow', progStr);

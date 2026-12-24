@@ -137,7 +137,12 @@ class BasePlaylist(list):
             removed = self[index]
             super().__delitem__(index)
 
-            if self.current_index > index:
+            if self.current_index >= index:
+                # Step back when the removed item was the current one (or
+                # before it): the item that took the removed one's place now
+                # sits at `index`, and stepping back makes the next next()
+                # call land on it instead of skipping it. current_index may
+                # become -1 ("before start"), which every next() handles.
                 self.current_index -= 1
 
         # reference counter
@@ -304,9 +309,15 @@ class OneshotPlaylist(BasePlaylist):
                 self.version += 1
 
                 if self.current_index != -1:
+                    # Consume the finished item. This routes through
+                    # BasePlaylist.remove(), which steps current_index back
+                    # (the finished item was the current one); the new head
+                    # becomes current again below.
                     super().__delitem__(self.current_index)
                     if len(self) == 0:
+                        self.current_index = -1
                         return None
+                    self.current_index = 0
                 else:
                     self.current_index = 0
 
