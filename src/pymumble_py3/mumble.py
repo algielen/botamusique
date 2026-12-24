@@ -497,6 +497,13 @@ class Mumble(threading.Thread):
                 if self.sound_output:
                     self.sound_output.send_audio()  # send outgoing audio if available
 
+            # Invariant: loop() is only entered after a successful connect()
+            # (run() performs init_connection() -> connect() -> loop() in a
+            # single thread, and every control_socket = None assignment lives
+            # in a connect() failure path that also sets connected = FAILED,
+            # which exits the loop). Verified against a live server including
+            # a forced disconnect/reconnect cycle (tmp/verify_h2.py).
+            assert self.control_socket is not None
             (rlist, wlist, xlist) = select.select(
                 [self.control_socket], [], [self.control_socket], self.loop_rate
             )  # wait for a socket activity
