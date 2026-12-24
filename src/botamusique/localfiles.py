@@ -287,9 +287,9 @@ class LocalFiles:
         try:
             if pin.fd is not None:
                 # leaf sanitized by relative_parts, opened via pinned dir FD with O_NOFOLLOW
-                # codeql[py/path-injection]
                 # O_NOFOLLOW/O_NONBLOCK/dir_fd are POSIX-only; this path only runs on
                 # Linux (ty checks against the Windows os stubs on dev machines).
+                # codeql[py/path-injection]
                 fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=pin.fd)  # ty: ignore[missing-attribute]
                 try:
                     info = os.fstat(fd)
