@@ -3,6 +3,20 @@
 .github/
 # Never bake runtime secrets or local data into the image build context.
 configuration.ini
+.env
+.env.*
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.crt
+**/*.p12
+**/*.pfx
 *.ini.db
 *.db
 settings-*.db

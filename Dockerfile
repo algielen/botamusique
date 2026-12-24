@@ -11,7 +11,11 @@ RUN apt-get update \
 
 RUN python -m pip install --no-cache-dir --upgrade "pip>=26.2.2"
 
-COPY . /botamusique
+# Copy only known build inputs.  Runtime configuration, .env files, keys,
+# databases, and other local secrets must never enter a builder layer.
+COPY pyproject.toml uv.lock README.md LICENSE hatch_build.py /botamusique/
+COPY src /botamusique/src
+COPY scripts /botamusique/scripts
 RUN uv venv --clear \
     && uv sync --no-dev \
     && uv run --group build scripts/build.py
