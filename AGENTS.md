@@ -203,6 +203,41 @@ uv run --with grpcio-tools python -m grpc_tools.protoc \
 
 `grpcio-tools` bundles its own `protoc` which may lag behind the `protobuf` runtime version — harmless, but the local binary produces a cleaner match. Verify with `uv run python -c "import src.pymumble_py3.mumble_pb2"`.
 
+**Type stub — `mumble_pb2.pyi` (checked in, regenerate alongside the `.py`):**
+
+Modern protobuf gencode builds message classes dynamically at import time, so static
+checkers (ty) cannot see `mumble_pb2.Version` etc. — the checked-in `mumble_pb2.pyi`
+stub declares them. It has no runtime effect (`.pyi` files are never imported).
+Regenerate with mypy-protobuf (versions used for the checked-in stub: mypy-protobuf
+5.1.0, grpcio-tools 1.86.1):
+
+```bash
+uv run --no-sync --with mypy-protobuf --with grpcio-tools python -m grpc_tools.protoc \
+    -I src/pymumble_py3 \
+    --mypy_out=src/pymumble_py3 \
+    src/pymumble_py3/Mumble.proto
+# protoc names the output after the .proto file; the checked-in module was renamed
+# to lowercase, so rename the stub to match:
+mv src/pymumble_py3/Mumble_pb2.pyi src/pymumble_py3/mumble_pb2.pyi
+```
+
+The generated stub targets protobuf's own (unshipped-here) stubs and needs two patches
+because the installed `protobuf` wheel ships no `.pyi`/`py.typed` and its runtime class
+is public `EnumTypeWrapper`, not the private `_EnumTypeWrapper` the generator references:
+
+```bash
+cd src/pymumble_py3
+# 1. drop the unresolvable enum-wrapper base (keep the metaclass base)
+sed -i -E 's/_enum_type_wrapper\._EnumTypeWrapper\[[^]]*\], _builtins\.type\)/_builtins.type)/g' mumble_pb2.pyi
+# 2. declare the enum lookup methods the metaclass provides at runtime
+sed -i '/DESCRIPTOR: _descriptor\.EnumDescriptor/a\        def Name(self, number: _builtins.int) -> _builtins.str: ...\n        def Value(self, name: _builtins.str) -> _typing.Any: ...' mumble_pb2.pyi
+# 3. remove the now-unused import
+sed -i '/^from google.protobuf.internal import enum_type_wrapper as _enum_type_wrapper$/d' mumble_pb2.pyi
+```
+
+Verify with `uv run ty check` (the `mumble_pb2` missing-attribute diagnostics must stay
+gone) and `uv run pytest tests/`.
+
 ## Key Conventions
 
 - **State ownership**: `MumbleBot` is the central owner of runtime state (`config`, `db`, `music_db`, `cache`, `playlist`, `music_folder`). Runtime dependencies are passed explicitly; the web module is a `WebInterface` instance holding its bot reference, and the command module also maintains some module-level state.
