@@ -1,6 +1,9 @@
 # Advanced CodeQL setup: analyzes on PRs/pushes to master and processes
 # in-code `# codeql[...]` suppression comments via dismiss-alerts, so false
-# positives close automatically when the comment is present.
+# positives close automatically when the comment is present. The python leg
+# runs the AlertSuppression query pack: CodeQL only emits SARIF
+# suppressions[] when an @kind alert-suppression query runs in the same
+# analysis — without the pack the comments are inert.
 #
 # NOTE: disable "Default setup" in Settings -> Code scanning, otherwise both
 # this workflow and the default setup run.
@@ -29,8 +32,16 @@ jobs:
       matrix:
         include:
           - language: actions
+            packs: ''
           - language: javascript-typescript
+            packs: ''
           - language: python
+            # @kind alert-suppression query: marks results matching in-code
+            # `# codeql[py/...]` comments as suppressed (SARIF inSource) so
+            # dismiss-alerts closes them. Runs in addition to the default
+            # suite. Other legs would need their own pack if they ever gain
+            # suppression comments.
+            packs: codeql/python-queries:AlertSuppression.ql
 
     steps:
       - name: Checkout
@@ -40,6 +51,7 @@ jobs:
         uses: github/codeql-action/init@v4.39.7
         with:
           languages: ${{ matrix.language }}
+          packs: ${{ matrix.packs }}
 
       - name: Autobuild
         uses: github/codeql-action/autobuild@v4.39.7
