@@ -56,6 +56,12 @@ from pymumble_py3.pymumble_constants import (
 # stream is broken.
 LIVE_MAX_CONSECUTIVE_RECONNECTS = 5
 LIVE_RECONNECT_RESET_SECONDS = 30
+# Quick stream failures after which an item switches from direct-URL
+# streaming to yt-dlp pipe mode: raw media URLs handed to ffmpeg bypass
+# yt-dlp's handling of source-specific behavior (e.g. YouTube PO tokens),
+# and YouTube changes that behavior constantly. Pipe mode lets yt-dlp own
+# it (project rule: YouTube behavior is yt-dlp's domain, not ours).
+STREAM_PIPE_FALLBACK_ATTEMPTS = 3
 
 
 class MumbleBot:
@@ -102,6 +108,8 @@ class MumbleBot:
 
         # Related to ffmpeg thread
         self.thread: sp.Popen[bytes] | None = None
+        # yt-dlp feeder process when playing in pipe mode (stdout -> ffmpeg stdin)
+        self._pipe_proc: sp.Popen[bytes] | None = None
         self._stderr_queue: queue.Queue[str] = queue.Queue()
         self.read_pcm_size = 0
         self.pcm_buffer_size = 0
@@ -673,6 +681,7 @@ class MumbleBot:
             )
             return
         self.live_reconnect_blocked = False
+        self._pipe_proc = None
 
         uri = music_wrapper.uri()
 
@@ -706,6 +715,13 @@ class MumbleBot:
             # live edge.
             start_from = 0
 
+        if stream_item is not None and stream_item.pipe_mode:
+            # Fallback streaming: yt-dlp fetches the media (handling
+            # source-specific behavior such as YouTube PO tokens) and writes
+            # it to stdout; ffmpeg reads it from a pipe.
+            self._launch_pipe_music(stream_item, start_from, channels, ffmpeg_debug)
+            return
+
         command = ["ffmpeg", "-v", ffmpeg_debug, "-nostdin"]
         if stream_item is not None and stream_item.stream_headers:
             # Pass through the HTTP headers yt-dlp resolved (e.g. User-Agent).
@@ -719,6 +735,14 @@ class MumbleBot:
             # 300s seek on a progressive URL, vs 0.5s with input seeking).
             # No -ss for live broadcasts (start_from is 0): seeking an HLS
             # live playlist only produces warnings.
+            #
+            # NOTE (project rule): handing raw media URLs to ffmpeg bypasses
+            # yt-dlp's handling of source-specific behavior (YouTube PO
+            # tokens, JS challenges, client rotation). YouTube changes this
+            # constantly and we deliberately do not track it here — if this
+            # path breaks for YouTube, prefer updating yt-dlp or the
+            # pipe-mode fallback (URLItem.pipe_mode) over YouTube-specific
+            # workarounds in this file.
             if start_from > 0:
                 command += ["-ss", f"{start_from:f}"]
             command += ["-i", uri]
@@ -767,6 +791,87 @@ class MumbleBot:
             )
             th.start()
 
+    def _launch_pipe_music(self, item: URLItem, start_from: float, channels: int,
+                           ffmpeg_debug: str) -> None:
+        """Launch playback in yt-dlp pipe mode (fallback for direct-URL
+        streaming): yt-dlp fetches the media — handling source-specific
+        behavior such as YouTube PO tokens and JS challenges itself — and
+        writes it to stdout; ffmpeg reads it from a pipe.
+
+        A pipe cannot seek, so a VOD resume from the playhead decodes from
+        the start and discards up to the playhead (output -ss). The cost is
+        downloading the first start_from seconds through yt-dlp — acceptable
+        for a fallback; late resumes normally resume from the hybrid cache
+        file instead (see _try_relaunch_stream). Live broadcasts always
+        start at the live edge (start_from is 0).
+        """
+        ydl_cmd = [sys.executable, "-m", "yt_dlp", "-o", "-",
+                   "--no-playlist", "--no-progress"]
+        if item.audio_format_id:
+            # Bitrate-matched format chosen at validation time.
+            ydl_cmd += ["-f", item.audio_format_id]
+        cookie = self.config.get("youtube_dl", "cookie_file", fallback="")
+        if cookie:
+            ydl_cmd += ["--cookies", cookie]
+        user_agent = self.config.get("youtube_dl", "user_agent", fallback="")
+        if user_agent:
+            ydl_cmd += ["--user-agent", user_agent]
+        ydl_cmd.append(item.url)
+
+        self.log.info("bot: launching yt-dlp pipe for %s", item.format_debug_string())
+        self._pipe_proc = sp.Popen(
+            ydl_cmd, stdout=sp.PIPE, stderr=sp.PIPE, bufsize=0,
+        )
+        threading.Thread(
+            target=self._drain_pipe_stderr, args=(self._pipe_proc,), daemon=True
+        ).start()
+
+        # ffmpeg reads the media from yt-dlp's stdout (pipe:0). No -nostdin:
+        # stdin is the media pipe here, not a command channel.
+        command = ["ffmpeg", "-v", ffmpeg_debug, "-i", "pipe:0"]
+        if not item.is_live and start_from > 0:
+            # Output seeking on a pipe: decode from the start and discard up
+            # to the playhead (verified working; --download-sections on the
+            # yt-dlp side fails for m4a because its muxer needs seekable
+            # output).
+            command += ["-ss", f"{start_from:f}"]
+        command += ["-ac", str(channels), "-f", "s16le", "-ar", "48000", "-"]
+        self.log.debug("bot: execute ffmpeg command: " + " ".join(command))
+        self._stderr_queue = queue.Queue()
+        self.thread = sp.Popen(
+            command,
+            stdin=self._pipe_proc.stdout,
+            stdout=sp.PIPE,
+            stderr=sp.PIPE if self.redirect_ffmpeg_log else None,
+            bufsize=self.pcm_buffer_size,
+        )
+        if self.redirect_ffmpeg_log:
+            th = threading.Thread(
+                target=self._drain_stderr, args=(self.thread,), daemon=True
+            )
+            th.start()
+
+    def _drain_pipe_stderr(self, proc: sp.Popen) -> None:
+        """Log yt-dlp's stderr (pipe mode) at debug level."""
+        if proc.stderr is not None:
+            for line in proc.stderr:
+                self.log.debug("yt-dlp: " + line.decode(errors="replace").rstrip())
+
+    def _kill_playback(self) -> None:
+        """Kill the current ffmpeg process and any yt-dlp pipe feeder."""
+        if self._pipe_proc is not None:
+            try:
+                self._pipe_proc.kill()
+            except Exception:
+                pass
+            self._pipe_proc = None
+        if self.thread is not None:
+            try:
+                self.thread.kill()
+            except Exception:
+                pass
+            self.thread = None
+
     def _drain_stderr(self, proc: sp.Popen) -> None:
         if proc.stderr is not None:
             for line in proc.stderr:
@@ -797,7 +902,7 @@ class MumbleBot:
             item = music_wrapper.item()
         except ItemNotCachedError:
             return False
-        return isinstance(item, URLItem) and (item.is_live or item.stream_vod)
+        return isinstance(item, URLItem) and (item.is_live or item.stream_vod or item.pipe_mode)
 
     def _try_relaunch_stream(self, music_wrapper: CachedItemWrapper) -> bool:
         """Try to keep playing a streamed item whose ffmpeg process died.
@@ -843,7 +948,26 @@ class MumbleBot:
             self._live_reconnect_attempts = 0
             return False
 
-        if item.is_live:
+        if (self._live_reconnect_attempts >= STREAM_PIPE_FALLBACK_ATTEMPTS
+                and not item.pipe_mode):
+            # Direct-URL streaming keeps failing (e.g. YouTube now 403s the
+            # raw URLs): hand the media fetch to yt-dlp via pipe mode, which
+            # handles source-specific behavior itself (project rule).
+            self.log.info("bot: direct stream failed %d times, switching to "
+                          "yt-dlp pipe mode: %s",
+                          self._live_reconnect_attempts, item.format_debug_string())
+            item.pipe_mode = True
+            item.stream_vod = False
+            item.stream_url = ""
+            item.stream_headers = {}
+
+        if item.pipe_mode:
+            # Pipe mode: yt-dlp fetches the media at launch, nothing to
+            # re-resolve. VOD resumes from the playhead via output -ss
+            # discard; live restarts at the live edge.
+            start_from = 0.0 if item.is_live else self.playhead
+            refresh = None
+        elif item.is_live:
             start_from = 0.0
             refresh = item.refresh_live_stream
         elif os.path.exists(item.path):
@@ -1011,8 +1135,7 @@ class MumbleBot:
                                 self.volume_helper.real_volume,
                             )
                         )
-                        self.thread.kill()
-                        self.thread = None
+                        self._kill_playback()
                         time.sleep(0.1)
                         self.on_interrupting = False
                 else:
@@ -1021,7 +1144,9 @@ class MumbleBot:
                 time.sleep(0.1)
 
             if not self.is_pause and not raw_music:
-                self.thread = None
+                # ffmpeg is gone (or was never started): release it and any
+                # yt-dlp pipe feeder before deciding what to do next.
+                self._kill_playback()
                 # bot is not paused, but ffmpeg thread has gone.
                 # indicate that last song has finished, or the bot just resumed from pause, or something is wrong.
                 stream_attempted = False

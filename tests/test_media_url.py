@@ -618,17 +618,106 @@ def test_select_stream_skips_403_formats(monkeypatch):
     assert item.stream_vod is True
 
 
-def test_vod_falls_back_to_download_when_nothing_streamable(monkeypatch):
-    """No format probes OK (all PO-token protected): classic download mode."""
+def test_vod_falls_back_to_pipe_mode_when_nothing_streamable(monkeypatch):
+    """No format probes OK (all PO-token protected): yt-dlp pipe mode fallback.
+
+    Pipe mode keeps streaming (yt-dlp fetches the media and owns the
+    source-specific behavior) instead of downloading the whole file first.
+    """
     monkeypatch.setattr(URLItem, "_probe_stream_url", lambda self, url, headers: False)
-    item = make_item(extra_config={"stream_urls": "true", "audio_bitrate": "50000"})
+    item = make_item(extra_config={"stream_urls": "true", "audio_bitrate": "50000",
+                                   "stream_urls_cache": "false"})
     with mock_ydl_info(vod_info()):
         assert item.validate() is True
     assert item.stream_vod is False
+    assert item.pipe_mode is True
     assert item.stream_url == ""
     assert item.duration == 635
     assert item.ready == "validated"
-    assert item.prefers_stream() is False
+    assert item.prefers_stream() is True
+    assert item.is_ready() is False  # not prepared yet
+    assert item.prepare() is True
+    assert item.is_ready() is True
+
+
+def test_live_falls_back_to_pipe_mode_when_nothing_streamable(monkeypatch):
+    """Live broadcast with no probeable direct URL: pipe mode, not an error."""
+    monkeypatch.setattr(URLItem, "_probe_stream_url", lambda self, url, headers: False)
+    item = make_item()
+    with mock_ydl_info(live_info()):
+        assert item.validate() is True
+    assert item.is_live is True
+    assert item.pipe_mode is True
+    assert item.stream_url == ""
+    assert item.prepare() is True  # no live_ended error
+    assert item.is_ready() is True
+    assert item.prefers_stream() is True
+    assert item.uri() == item.url  # page URL, only meaningful for logs
+
+
+def test_refresh_stream_url_falls_back_to_pipe_mode(monkeypatch):
+    """VOD direct stream whose URLs stop probing OK: refresh switches to pipe."""
+    item = make_item(extra_config={"stream_urls": "true", "stream_urls_cache": "false",
+                                   "audio_bitrate": "50000"})
+    with mock_ydl_info(vod_info()):
+        assert item.validate() is True
+    assert item.stream_vod is True and item.pipe_mode is False
+
+    monkeypatch.setattr(URLItem, "_probe_stream_url", lambda self, url, headers: False)
+    with mock_ydl_info(vod_info()):
+        assert item.refresh_stream_url() is True  # no PreparationFailedError
+    assert item.pipe_mode is True
+    assert item.stream_vod is False
+    assert item.stream_url == ""
+    assert item.is_ready() is True
+
+
+def test_refresh_live_stream_falls_back_to_pipe_mode(monkeypatch):
+    """Live refresh: still live but nothing probeable -> pipe mode; ended -> error."""
+    item = make_item()
+    with mock_ydl_info(live_info()):
+        assert item.validate() is True
+    assert item.is_live is True and item.pipe_mode is False
+
+    monkeypatch.setattr(URLItem, "_probe_stream_url", lambda self, url, headers: False)
+    with mock_ydl_info(live_info()):
+        assert item.refresh_live_stream() is True
+    assert item.pipe_mode is True
+    assert item.stream_url == ""
+
+    # A broadcast that actually ended still raises live_ended.
+    with mock_ydl_info(live_info(is_live=False, live_status="not_live")):
+        with pytest.raises(PreparationFailedError):
+            item.refresh_live_stream()
+
+
+def test_validate_recovers_from_pipe_mode_to_direct_stream(monkeypatch):
+    """Re-validation re-probes: pipe mode is a fallback, not a permanent state."""
+    item = make_item(extra_config={"stream_urls": "true", "stream_urls_cache": "false",
+                                   "audio_bitrate": "50000"})
+    monkeypatch.setattr(URLItem, "_probe_stream_url", lambda self, url, headers: False)
+    with mock_ydl_info(vod_info()):
+        assert item.validate() is True
+    assert item.pipe_mode is True
+
+    monkeypatch.setattr(URLItem, "_probe_stream_url", lambda self, url, headers: True)
+    with mock_ydl_info(vod_info()):
+        assert item.validate() is True
+    assert item.pipe_mode is False
+    assert item.stream_vod is True
+    assert item.stream_url != ""
+
+
+def test_pipe_mode_not_persisted_in_from_dict():
+    """Pipe mode is runtime state, re-derived on the next validate()."""
+    item = make_item(extra_config={"stream_urls": "true", "stream_urls_cache": "false"})
+    item.pipe_mode = True
+    restored = URLItem.from_dict(
+        {"id": item.id, "url": item.url, "title": "t", "duration": 1, "thumbnail": "",
+         "keywords": "", "path": item.path, "ready": "yes", "version": 1, "tags": [],
+         "type": "url", "is_live": False, "stream_vod": False},
+        "/tmp/botamusique_test/", item.config, item.settings_db)
+    assert restored.pipe_mode is False
 
 
 def multi_dub_info(**overrides):

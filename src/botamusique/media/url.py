@@ -53,6 +53,11 @@ class URLItem(BaseItem):
         # VOD streaming mode (config stream_urls): play the resolved direct
         # stream URL instead of downloading the media first.
         self.stream_vod = False
+        # Pipe mode (fallback): yt-dlp fetches the media and writes it to
+        # stdout, ffmpeg reads it from a pipe. Used when direct-URL streaming
+        # is not possible (e.g. YouTube PO-token protected URLs): yt-dlp owns
+        # the source-specific behavior, per project rule.
+        self.pipe_mode = False
         # Format chosen by bitrate matching (None = let yt-dlp pick, legacy)
         self.audio_format_id: str | None = None
 
@@ -71,6 +76,7 @@ class URLItem(BaseItem):
         instance.type = "url"
         instance.is_live = d.get('is_live', False)
         instance.stream_vod = d.get('stream_vod', False)
+        instance.pipe_mode = False
         instance.audio_format_id = None
         # The stream URL is never persisted: it expires and is re-resolved
         # on the next validate()/prepare() cycle.
@@ -83,26 +89,30 @@ class URLItem(BaseItem):
         return hashlib.md5(url.encode()).hexdigest()
 
     def uri(self) -> str:
+        if self.pipe_mode:
+            # Pipe mode feeds ffmpeg from yt-dlp's stdout; the page URL is
+            # only meaningful for logs.
+            return self.url
         if self.prefers_stream():
             return self.stream_url
         return self.path
 
     def prefers_stream(self) -> bool:
-        """True when ffmpeg should read the remote stream URL directly instead
-        of a local file: live broadcasts always, VOD streams until their
-        background cache download (hybrid mode) has finished."""
+        """True when ffmpeg should read a remote stream instead of a local
+        file: live broadcasts always, VOD streams (direct URL or yt-dlp pipe)
+        until their background cache download (hybrid mode) has finished."""
         if self.is_live:
             return True
-        return self.stream_vod and not os.path.exists(self.path)
+        return (self.stream_vod or self.pipe_mode) and not os.path.exists(self.path)
 
     def is_ready(self) -> bool:
         if self.is_live:
-            # Live streams are played from the resolved stream URL directly,
-            # there is no local file to check.
-            return self.ready == 'yes' and bool(self.stream_url)
-        if self.stream_vod:
+            # Live streams are played from the resolved stream URL directly
+            # (or through yt-dlp pipe mode), there is no local file to check.
+            return self.ready == 'yes' and (bool(self.stream_url) or self.pipe_mode)
+        if self.stream_vod or self.pipe_mode:
             return self.ready == 'yes' and (
-                bool(self.stream_url) or os.path.exists(self.path))
+                bool(self.stream_url) or self.pipe_mode or os.path.exists(self.path))
         if self.downloading or self.ready != 'yes':
             return False
         if self.ready == 'yes' and not os.path.exists(self.path):
@@ -131,7 +141,8 @@ class URLItem(BaseItem):
     def validate(self) -> bool:
         try:
             self.validating_lock.acquire()
-            if self.ready in ['yes', 'validated'] and not self.is_live and not self.stream_vod:
+            if self.ready in ['yes', 'validated'] and not self.is_live and not self.stream_vod \
+                    and not self.pipe_mode:
                 return True
             # Live and streaming items are always re-validated: whether the
             # broadcast is still live (and its stream URL still valid) can
@@ -174,17 +185,19 @@ class URLItem(BaseItem):
     def prepare(self) -> bool:
         if self.is_live:
             # Nothing to download: the stream URL was resolved during
-            # validate(). A live broadcast is played while it is happening.
-            if not self.stream_url:
+            # validate() (or yt-dlp pipe mode was selected as fallback).
+            # A live broadcast is played while it is happening.
+            if not self.stream_url and not self.pipe_mode:
                 self.ready = 'failed'
                 raise PreparationFailedError(tr('live_ended', item=self.format_title()))
             self.ready = 'yes'
             self.version += 1  # notify wrapper to save me
             return True
-        if self.stream_vod:
-            # Stream the resolved URL; optionally cache the media in the
-            # background (hybrid mode) so future plays use the local file.
-            if not self.stream_url and not os.path.exists(self.path):
+        if self.stream_vod or self.pipe_mode:
+            # Stream the resolved URL (direct, or through yt-dlp pipe mode);
+            # optionally cache the media in the background (hybrid mode) so
+            # future plays use the local file.
+            if not self.stream_url and not self.pipe_mode and not os.path.exists(self.path):
                 self.ready = 'failed'
                 raise PreparationFailedError(tr('unable_download', item=self.format_title()))
             self.ready = 'yes'
@@ -234,11 +247,16 @@ class URLItem(BaseItem):
             # Live broadcast (YouTube/Twitch/...): switch to streaming mode.
             self.is_live = True
             self.stream_vod = False
+            self.pipe_mode = False
             self.duration = 0
             self.stream_url, self.stream_headers = self._select_stream(info)
             if not self.stream_url:
-                self.ready = 'failed'
-                raise ValidationFailedError(tr('unable_download', item=escape(self.format_title())))
+                # No directly streamable URL (e.g. YouTube now PO-token
+                # protects every client): fall back to yt-dlp pipe mode,
+                # where yt-dlp handles the source behavior itself.
+                self.pipe_mode = True
+                self.log.info("url: no direct stream URL for live %s, "
+                              "falling back to yt-dlp pipe mode", self.url)
             self._read_thumbnail_from_url(info.get('thumbnail'))
             return True
         if live_status == 'is_upcoming':
@@ -248,11 +266,13 @@ class URLItem(BaseItem):
         # Not live (anymore). With stream_urls enabled, resolve a direct
         # stream URL that ffmpeg can fetch and play it as a stream; when no
         # format is directly streamable (e.g. YouTube PO-token protected
-        # URLs), fall back to regular download-then-play mode. An item that
-        # was a live broadcast before transitions back to a normal item
-        # (e.g. the URL now points to the recording).
+        # URLs), fall back to yt-dlp pipe mode, which keeps streaming while
+        # yt-dlp handles the source behavior. An item that was a live
+        # broadcast before transitions back to a normal item (e.g. the URL
+        # now points to the recording).
         self.is_live = False
         self.stream_vod = False
+        self.pipe_mode = False
         self.stream_url = ""
         self.stream_headers = {}
         if self._stream_urls_enabled():
@@ -262,8 +282,9 @@ class URLItem(BaseItem):
                 self.stream_url = stream_url
                 self.stream_headers = stream_headers
             else:
+                self.pipe_mode = True
                 self.log.info("url: no directly streamable format for %s, "
-                              "falling back to download", self.url)
+                              "falling back to yt-dlp pipe mode", self.url)
         try:
             raw_duration = info['duration']
         except KeyError:
@@ -320,6 +341,8 @@ class URLItem(BaseItem):
         handles them internally when downloading, but a raw URL handed to
         ffmpeg gets HTTP 403. Probe with a range request using the same
         headers ffmpeg would get; only 2xx/3xx responses are usable.
+        See the NOTE in _select_stream: this probing exists because raw
+        URLs bypass yt-dlp; YouTube behavior itself is yt-dlp's domain.
         """
         try:
             probe_headers = dict(headers or {})
@@ -390,6 +413,15 @@ class URLItem(BaseItem):
         working one wins. googlevideo edge nodes also answer 403
         intermittently, so a second pass runs when the first found nothing.
         Returns ("", {}) when nothing is streamable.
+
+        NOTE (project rule): direct-URL streaming hands raw media URLs to
+        ffmpeg, bypassing yt-dlp's handling of source-specific behavior
+        (YouTube PO tokens, JS challenges, client rotation). YouTube changes
+        this behavior constantly and this project deliberately does not
+        track it. If direct URLs break for YouTube, do NOT add
+        YouTube-specific workarounds here: update yt-dlp, or let the item
+        fall back to yt-dlp pipe mode (self.pipe_mode) / download mode,
+        where yt-dlp owns the source behavior.
         """
         candidates = self._stream_candidates(info)
         for attempt in range(2):
@@ -480,12 +512,19 @@ class URLItem(BaseItem):
         if not currently_live:
             self.stream_url = ""
             self.stream_headers = {}
+            self.pipe_mode = False
             raise PreparationFailedError(tr('live_ended', item=self.format_title()))
 
         self.audio_format_id = self._select_audio_format(info)
         self.stream_url, self.stream_headers = self._select_stream(info)
         if not self.stream_url:
-            raise PreparationFailedError(tr('live_ended', item=self.format_title()))
+            # Still live but nothing directly streamable: fall back to
+            # yt-dlp pipe mode (yt-dlp handles the source behavior).
+            self.pipe_mode = True
+            self.log.info("url: no direct stream URL for live %s, "
+                          "using yt-dlp pipe mode", self.url)
+        else:
+            self.pipe_mode = False
         if info.get('title'):
             # Live stream titles change over time: refresh them.
             self.title = info['title'].strip()
@@ -513,7 +552,16 @@ class URLItem(BaseItem):
         self.audio_format_id = self._select_audio_format(info)
         self.stream_url, self.stream_headers = self._select_stream(info)
         if not self.stream_url:
-            raise PreparationFailedError(tr('unable_download', item=self.format_title()))
+            # No directly streamable URL: fall back to yt-dlp pipe mode
+            # (yt-dlp handles source-specific behavior such as YouTube
+            # PO tokens) instead of failing the item.
+            self.pipe_mode = True
+            self.stream_vod = False
+            self.log.info("url: no direct stream URL for %s, "
+                          "using yt-dlp pipe mode", self.url)
+        else:
+            self.pipe_mode = False
+            self.stream_vod = True
         self.ready = 'yes'
         self.version += 1  # notify wrapper to save me
         return True
