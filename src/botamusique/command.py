@@ -11,7 +11,6 @@ from typing import Any
 import regex
 from pyradios import RadioBrowser
 
-from pymumble_py3 import pymumble_constants
 from botamusique import util
 from botamusique.constants import commands
 from botamusique.constants import tr_cli as tr
@@ -21,6 +20,7 @@ from botamusique.media import playlist
 from botamusique.media.cache import CachedItemWrapper
 from botamusique.media.url_from_playlist import get_playlist_info
 from botamusique.mumbleBot import MumbleBot
+from pymumble_py3 import pymumble_constants
 
 log = logging.getLogger("bot")
 
