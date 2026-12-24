@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 
 import threading
 from collections.abc import Callable
@@ -53,33 +52,33 @@ class CallBacks(dict):
     def set_callback(self, callback: str, dest: Callable[..., Any]) -> None:
         """Define the function to call for a specific callback.  Suppress any existing callback function"""
         if callback not in self:
-            raise UnknownCallbackError("Callback \"%s\" does not exists." % callback)
+            raise UnknownCallbackError(f"Callback \"{callback}\" does not exists.")
 
         self[callback] = [dest]
 
     def add_callback(self, callback: str, dest: Callable[..., Any]) -> None:
         """Add the function to call for a specific callback."""
         if callback not in self:
-            raise UnknownCallbackError("Callback \"%s\" does not exists." % callback)
+            raise UnknownCallbackError(f"Callback \"{callback}\" does not exists.")
 
         if self[callback] is None:
-            self[callback] = list()
+            self[callback] = []
         self[callback].append(dest)
 
     def get_callback(self, callback: str) -> list[Callable[..., Any]] | None:
         """Get the functions assigned to a callback as a list. Return None if no callback defined"""
         if callback not in self:
-            raise UnknownCallbackError("Callback \"%s\" does not exists." % callback)
+            raise UnknownCallbackError(f"Callback \"{callback}\" does not exists.")
 
         return self[callback]
 
     def remove_callback(self, callback: str, dest: Callable[..., Any]) -> None:
         """Remove a specific function from a specific callback.  Function object must be the one added before."""
         if callback not in self:
-            raise UnknownCallbackError("Callback \"%s\" does not exists." % callback)
+            raise UnknownCallbackError(f"Callback \"{callback}\" does not exists.")
 
         if self[callback] is None or dest not in self[callback]:
-            raise UnknownCallbackError("Function not registered for callback \"%s\"." % callback)
+            raise UnknownCallbackError(f"Function not registered for callback \"{callback}\".")
 
         self[callback].remove(dest)
         if len(self[callback]) == 0:
@@ -88,14 +87,14 @@ class CallBacks(dict):
     def reset_callback(self, callback: str) -> None:
         """remove functions for a defined callback"""
         if callback not in self:
-            raise UnknownCallbackError("Callback \"%s\" does not exists." % callback)
+            raise UnknownCallbackError(f"Callback \"{callback}\" does not exists.")
 
         self[callback] = None
 
     def call_callback(self, callback: str, *pos_parameters: Any) -> None:
         """Call all the registered function for a specific callback."""
         if callback not in self:
-            raise UnknownCallbackError("Callback \"%s\" does not exists." % callback)
+            raise UnknownCallbackError(f"Callback \"{callback}\" does not exists.")
 
         if self[callback]:
             for func in self[callback]:

@@ -2,13 +2,18 @@
 
 async_validate() is patched to a no-op throughout to avoid background threads.
 """
-import pytest
 from unittest.mock import MagicMock
 
-from botamusique.media.cache import CachedItemWrapper
-from botamusique.media.playlist import OneshotPlaylist, RepeatPlaylist, RandomPlaylist, get_playlist
-from botamusique.media.radio import RadioItem
+import pytest
 
+from botamusique.media.cache import CachedItemWrapper
+from botamusique.media.playlist import (
+    OneshotPlaylist,
+    RandomPlaylist,
+    RepeatPlaylist,
+    get_playlist,
+)
+from botamusique.media.radio import RadioItem
 
 URL_BASE = "http://example.com/stream"
 

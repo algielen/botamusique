@@ -7,7 +7,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from flask import Flask
 
 from botamusique import interface, util
 from botamusique.constants import load_lang

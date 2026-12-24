@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 from collections import deque
 from threading import Lock
 
@@ -30,10 +29,7 @@ class Commands:
     
     def is_cmd(self):
         """Check if there is a command waiting in the queue"""
-        if len(self.queue) > 0:
-            return True
-        else:
-            return False
+        return len(self.queue) > 0
         
     def pop_cmd(self):
         """Return the next command and remove it from the queue"""

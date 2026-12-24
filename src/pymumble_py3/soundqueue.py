@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 import time
 from collections import deque
 from threading import Lock
@@ -97,22 +96,17 @@ class SoundQueue:
         except KeyError:
             self.lock.release()
             self.mumble_object.Log.error(
-                "Codec not supported (audio packet type {0})".format(type)
+                f"Codec not supported (audio packet type {type})"
             )
         except Exception as e:
             self.lock.release()
             self.mumble_object.Log.error(
-                "error while decoding audio. sequence:{seq}, type:{type}. {error}".format(
-                    seq=sequence, type=type, error=str(e)
-                )
+                f"error while decoding audio. sequence:{sequence}, type:{type}. {e!s}"
             )
 
     def is_sound(self) -> bool:
         """Boolean to check if there is a sound frame in the queue"""
-        if len(self.queue) > 0:
-            return True
-        else:
-            return False
+        return len(self.queue) > 0
 
     def get_sound(self, duration: float | None = None) -> SoundChunk | None:
         """Return the first sound of the queue and discard it"""

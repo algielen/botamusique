@@ -1,6 +1,7 @@
 """Tests for MusicCache and CachedItemWrapper in media/cache.py."""
-import pytest
 from unittest.mock import MagicMock
+
+import pytest
 
 from botamusique.media.cache import ItemNotCachedError
 from botamusique.media.radio import RadioItem

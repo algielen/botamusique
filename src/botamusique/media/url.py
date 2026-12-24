@@ -1,12 +1,13 @@
 import base64
+import contextlib
 import glob
 import hashlib
 import logging
 import os
 import threading
 import traceback
-from html import escape
 from configparser import ConfigParser
+from html import escape
 from io import BytesIO
 from typing import Any
 
@@ -62,7 +63,7 @@ class URLItem(BaseItem):
         self.audio_format_id: str | None = None
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any], tmp_folder: str, config: ConfigParser, settings_db: SettingsDatabase) -> 'URLItem':
+    def from_dict(cls, d: dict[str, Any], tmp_folder: str, config: ConfigParser, settings_db: SettingsDatabase) -> URLItem:
         instance = cls.__new__(cls)
         BaseItem.__init__(instance)
         instance._load_base_from_dict(d)
@@ -117,7 +118,7 @@ class URLItem(BaseItem):
             return False
         if self.ready == 'yes' and not os.path.exists(self.path):
             self.log.info(
-                "url: music file missed for %s" % self.format_debug_string())
+                f"url: music file missed for {self.format_debug_string()}")
             self.ready = 'validated'
             return False
 
@@ -217,15 +218,15 @@ class URLItem(BaseItem):
             return True
 
     def _get_info_from_url(self) -> bool | None:
-        self.log.info("url: fetching metadata of url %s " % self.url)
+        self.log.info(f"url: fetching metadata of url {self.url} ")
         try:
             info = self._extract_info()
         except youtube_dl.utils.DownloadError as e:
             self.ready = 'failed'
             self.log.error("url: error while fetching info from the URL")
             if self._is_drm_error(e):
-                raise ValidationFailedError(tr('drm_protected', item=escape(self.format_title())))
-            raise ValidationFailedError(tr('unable_download', item=escape(self.format_title())))
+                raise ValidationFailedError(tr('drm_protected', item=escape(self.format_title()))) from e
+            raise ValidationFailedError(tr('unable_download', item=escape(self.format_title()))) from e
 
         if not info:
             return False
@@ -291,7 +292,7 @@ class URLItem(BaseItem):
             # info has no 'duration'
             self.ready = 'failed'
             self.log.error("url: no duration in the metadata of %s", self.url)
-            raise ValidationFailedError(tr('unable_download', item=escape(self.format_title())))
+            raise ValidationFailedError(tr('unable_download', item=escape(self.format_title()))) from None
         if raw_duration is None:
             # Duration unknown and not a live stream.
             self.ready = 'failed'
@@ -324,7 +325,7 @@ class URLItem(BaseItem):
         last_error: Exception | None = None
         with youtube_dl.YoutubeDL(ydl_opts) as ydl:
             attempts = self.config.getint('bot', 'download_attempts')
-            for i in range(attempts):
+            for _ in range(attempts):
                 try:
                     return ydl.extract_info(self.url, download=False)
                 except youtube_dl.utils.DownloadError as e:
@@ -504,7 +505,7 @@ class URLItem(BaseItem):
             info = self._extract_info()
         except youtube_dl.utils.DownloadError as e:
             self.log.error("url: error while re-resolving live stream: %s", e)
-            raise PreparationFailedError(tr('unable_download', item=self.format_title()))
+            raise PreparationFailedError(tr('unable_download', item=self.format_title())) from e
 
         currently_live = bool(info) and (
             bool(info.get('is_live')) or info.get('live_status') == 'is_live'
@@ -546,7 +547,7 @@ class URLItem(BaseItem):
             info = self._extract_info()
         except youtube_dl.utils.DownloadError as e:
             self.log.error("url: error while re-resolving stream URL: %s", e)
-            raise PreparationFailedError(tr('unable_download', item=self.format_title()))
+            raise PreparationFailedError(tr('unable_download', item=self.format_title())) from e
         if not info:
             raise PreparationFailedError(tr('unable_download', item=self.format_title()))
         self.audio_format_id = self._select_audio_format(info)
@@ -620,7 +621,7 @@ class URLItem(BaseItem):
         # Download only if music is not existed
         self.ready = "preparing"
 
-        self.log.info("bot: downloading url (%s) %s " % (self.title, self.url))
+        self.log.info(f"bot: downloading url ({self.title}) {self.url} ")
         ydl_opts = self._download_ydl_opts(base_path)
 
         with youtube_dl.YoutubeDL(ydl_opts) as ydl:
@@ -628,7 +629,7 @@ class URLItem(BaseItem):
             download_succeed = False
             last_error: Exception | None = None
             for i in range(attempts):
-                self.log.info("bot: download attempts %d / %d" % (i + 1, attempts))
+                self.log.info(f"bot: download attempts {i + 1} / {attempts}")
                 try:
                     ydl.extract_info(self.url)
                     download_succeed = True
@@ -637,13 +638,13 @@ class URLItem(BaseItem):
                     last_error = e
                     error_traceback = traceback.format_exc().split("During")[0]
                     error = error_traceback.rstrip().split("\n")[-1]
-                    self.log.error("bot: download failed with error:\n %s" % error)
+                    self.log.error(f"bot: download failed with error:\n {error}")
 
             if download_succeed:
                 self.path = save_path
                 self.ready = "yes"
                 self.log.info(
-                    "bot: finished downloading url (%s) %s, saved to %s." % (self.title, self.url, self.path))
+                    f"bot: finished downloading url ({self.title}) {self.url}, saved to {self.path}.")
                 self.downloading = False
                 self._read_thumbnail_from_file(base_path + ".jpg")
                 self.version += 1  # notify wrapper to save me
@@ -676,10 +677,8 @@ class URLItem(BaseItem):
         except Exception as e:
             self.log.info("url: background cache download failed for %s: %s", self.url, e)
             for f in glob.glob(base_path + "*"):
-                try:
+                with contextlib.suppress(OSError):
                     os.remove(f)
-                except OSError:
-                    pass
 
     def _read_thumbnail_from_file(self, path_thumbnail: str) -> None:
         if os.path.isfile(path_thumbnail):
@@ -707,10 +706,7 @@ class URLItem(BaseItem):
         return dict
 
     def format_debug_string(self) -> str:
-        return "[url] {title} ({url})".format(
-            title=self.title,
-            url=self.url
-        )
+        return f"[url] {self.title} ({self.url})"
 
     def format_song_string(self, user: str) -> str:
         if self.ready in ['validated', 'yes']:

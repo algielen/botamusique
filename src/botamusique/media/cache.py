@@ -1,3 +1,4 @@
+import contextlib
 import logging
 import threading
 from configparser import ConfigParser
@@ -38,7 +39,7 @@ class MusicCache(dict):
         item = self.fetch(id)
         if item is not None:
             self[id] = item
-            self.log.debug("library: music found in database: %s" % item.format_debug_string())
+            self.log.debug(f"library: music found in database: {item.format_debug_string()}")
             return item
         else:
             return None
@@ -69,7 +70,7 @@ class MusicCache(dict):
         item = self.fetch(id)
         if item is not None:
             self[id] = item
-            self.log.debug("library: music found in database: %s" % item.format_debug_string())
+            self.log.debug(f"library: music found in database: {item.format_debug_string()}")
             return item
 
         # if not in the database, build one
@@ -131,21 +132,19 @@ class MusicCache(dict):
         return [self.dict_to_item(d) for d in dicts]
 
     def save(self, id: str) -> None:
-        self.log.debug("library: music save into database: %s" % self[id].format_debug_string())
+        self.log.debug(f"library: music save into database: {self[id].format_debug_string()}")
         self.music_db.insert_music(self[id].to_dict())
         self.music_db.manage_special_tags()
 
     def free_and_delete(self, id: str) -> None:
         item = self.get_item_by_id(id)
         if item:
-            self.log.debug("library: DELETE item from the database: %s" % item.format_debug_string())
+            self.log.debug(f"library: DELETE item from the database: {item.format_debug_string()}")
 
             if item.type == 'url':
                 store, name = cache_location(self.tmp_folder, item.path)
-                try:
+                with contextlib.suppress(FileNotFoundError):
                     store.delete(name)
-                except FileNotFoundError:
-                    pass
 
             if item.id in self:
                 del self[item.id]
@@ -153,7 +152,7 @@ class MusicCache(dict):
 
     def free(self, id: str) -> None:
         if id in self:
-            self.log.debug("library: cache freed for item: %s" % self[id].format_debug_string())
+            self.log.debug(f"library: cache freed for item: {self[id].format_debug_string()}")
             del self[id]
 
     def free_all(self) -> None:
@@ -169,7 +168,7 @@ class MusicCache(dict):
             results = self.music_db.query_music(Condition().or_equal('type', 'file'))
             for result in results:
                 if result['path'] not in files:
-                    self.log.debug("library: music file missed: %s, delete from library." % result['path'])
+                    self.log.debug("library: music file missed: {}, delete from library.".format(result['path']))
                     self.music_db.delete_music(Condition().and_equal('id', result['id']))
                 else:
                     files.remove(result['path'])
@@ -178,7 +177,7 @@ class MusicCache(dict):
                 results = self.music_db.query_music(Condition().and_equal('path', file))
                 if not results:
                     item = FileItem(file, self.music_folder)
-                    self.log.debug("library: music save into database: %s" % item.format_debug_string())
+                    self.log.debug(f"library: music save into database: {item.format_debug_string()}")
                     self.music_db.insert_music(item.to_dict())
 
             self.music_db.manage_special_tags()
@@ -211,13 +210,13 @@ class MusicCache(dict):
     # Cached wrapper helpers
     # -------------------------
 
-    def get_cached_wrapper(self, item: BaseItem | None, user: str) -> 'CachedItemWrapper | None':
+    def get_cached_wrapper(self, item: BaseItem | None, user: str) -> CachedItemWrapper | None:
         if item:
             self[item.id] = item
             return CachedItemWrapper(self, item.id, item.type, user)
         return None
 
-    def get_cached_wrappers(self, items: list[BaseItem], user: str) -> 'list[CachedItemWrapper]':
+    def get_cached_wrappers(self, items: list[BaseItem], user: str) -> list[CachedItemWrapper]:
         wrappers = []
         for item in items:
             if item:
@@ -229,19 +228,19 @@ class MusicCache(dict):
                     wrappers.append(wrapper)
         return wrappers
 
-    def get_cached_wrapper_from_scrap(self, **kwargs: Any) -> 'CachedItemWrapper':
+    def get_cached_wrapper_from_scrap(self, **kwargs: Any) -> CachedItemWrapper:
         item = self.get_item(**kwargs)
         if 'user' not in kwargs:
             raise KeyError("Which user added this song?")
         return CachedItemWrapper(self, item.id, kwargs['type'], kwargs['user'])
 
-    def get_cached_wrapper_from_dict(self, dict_from_db: dict[str, Any] | None, user: str) -> 'CachedItemWrapper | None':
+    def get_cached_wrapper_from_dict(self, dict_from_db: dict[str, Any] | None, user: str) -> CachedItemWrapper | None:
         if dict_from_db:
             item = self.dict_to_item(dict_from_db)
             return self.get_cached_wrapper(item, user)
         return None
 
-    def get_cached_wrappers_from_dicts(self, dicts_from_db: list[dict[str, Any]], user: str) -> 'list[CachedItemWrapper]':
+    def get_cached_wrappers_from_dicts(self, dicts_from_db: list[dict[str, Any]], user: str) -> list[CachedItemWrapper]:
         items = []
         for dict_from_db in dicts_from_db:
             if dict_from_db:
@@ -252,12 +251,12 @@ class MusicCache(dict):
                     items.append(wrapper)
         return items
 
-    def get_cached_wrapper_by_id(self, id: str, user: str) -> 'CachedItemWrapper | None':
+    def get_cached_wrapper_by_id(self, id: str, user: str) -> CachedItemWrapper | None:
         item = self.get_item_by_id(id)
         if item:
             return CachedItemWrapper(self, item.id, item.type, user)
 
-    def get_cached_wrappers_by_tags(self, tags: list[str], user: str) -> 'list[CachedItemWrapper]':
+    def get_cached_wrappers_by_tags(self, tags: list[str], user: str) -> list[CachedItemWrapper]:
         items = self.get_items_by_tags(tags)
         ret = []
         for item in items:

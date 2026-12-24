@@ -205,10 +205,7 @@ def main() -> None:
     # ======================
 
     lang: str = ""
-    if args.lang:
-        lang = args.lang
-    else:
-        lang = config.get('bot', 'language')
+    lang = args.lang or config.get('bot', 'language')
 
     if lang not in supported_languages:
         raise KeyError(f"Unsupported language {lang}")
@@ -262,7 +259,7 @@ def main() -> None:
         tt = Thread(
             target=start_web_interface, name="WebThread", args=(wi_addr, wi_port, bot))
         tt.daemon = True
-        bot_logger.info('Starting web interface on {}:{}'.format(wi_addr, wi_port))
+        bot_logger.info(f'Starting web interface on {wi_addr}:{wi_port}')
         tt.start()
 
     # Start the main loop.

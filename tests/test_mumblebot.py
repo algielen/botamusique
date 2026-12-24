@@ -3,9 +3,11 @@ import logging
 import queue
 import sys
 from configparser import ConfigParser
+from typing import ClassVar
 from unittest.mock import MagicMock, patch
 
 import pytest
+from test_media_url import live_info, make_item, mock_ydl_info, vod_info
 
 from botamusique.constants import load_lang
 from botamusique.media.cache import ItemNotCachedError
@@ -16,7 +18,6 @@ from botamusique.mumbleBot import (
     STREAM_PIPE_FALLBACK_ATTEMPTS,
     MumbleBot,
 )
-from test_media_url import make_item, mock_ydl_info, live_info, vod_info
 
 load_lang("en_US")
 
@@ -354,7 +355,7 @@ def make_launch_bot():
 
 class FakePopen:
     """Records Popen constructions; supports cast(sp.Popen[bytes], ...)."""
-    instances = []
+    instances: ClassVar[list[FakePopen]] = []
 
     def __init__(self, cmd, **kwargs):
         self.cmd = list(cmd)

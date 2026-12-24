@@ -4,6 +4,7 @@ RadioItem.__init__ calls get_radio_server_description() which makes HTTP request
 All tests use from_dict() to avoid network calls.
 """
 import hashlib
+
 import pytest
 
 from botamusique.media.radio import RadioItem

@@ -58,9 +58,8 @@ def test_is_drm_error():
 def test_validate_drm_error_message():
     item = make_item()
     err = yt_dlp.utils.DownloadError("[soundcloud] 123: This video is DRM protected")
-    with mock_ydl(err):
-        with pytest.raises(ValidationFailedError) as exc_info:
-            item.validate()
+    with mock_ydl(err), pytest.raises(ValidationFailedError) as exc_info:
+        item.validate()
     msg = exc_info.value.msg
     assert msg is not None and "DRM-protected" in msg
     assert item.ready == "failed"
@@ -69,9 +68,8 @@ def test_validate_drm_error_message():
 def test_validate_generic_error_message():
     item = make_item()
     err = yt_dlp.utils.DownloadError("HTTP Error 404: Not Found")
-    with mock_ydl(err):
-        with pytest.raises(ValidationFailedError) as exc_info:
-            item.validate()
+    with mock_ydl(err), pytest.raises(ValidationFailedError) as exc_info:
+        item.validate()
     msg = exc_info.value.msg
     assert msg is not None and "Unable to download" in msg
     assert item.ready == "failed"
@@ -81,9 +79,8 @@ def test_prepare_drm_error_message():
     item = make_item()
     item.ready = "validated"
     err = yt_dlp.utils.DownloadError("[youtube] abc: This video is DRM protected")
-    with mock_ydl(err):
-        with pytest.raises(PreparationFailedError) as exc_info:
-            item.prepare()
+    with mock_ydl(err), pytest.raises(PreparationFailedError) as exc_info:
+        item.prepare()
     msg = exc_info.value.msg
     assert msg is not None and "DRM-protected" in msg
     assert item.ready == "failed"
@@ -204,9 +201,8 @@ def test_validate_live_stream_with_none_duration():
 def test_validate_upcoming_stream_fails_cleanly():
     item = make_item("https://www.youtube.com/watch?v=premiere123")
     info = live_info(is_live=False, live_status="is_upcoming")
-    with mock_ydl_info(info):
-        with pytest.raises(ValidationFailedError) as exc_info:
-            item.validate()
+    with mock_ydl_info(info), pytest.raises(ValidationFailedError) as exc_info:
+        item.validate()
     msg = exc_info.value.msg
     assert msg is not None and "not started yet" in msg
     assert item.ready == "failed"
@@ -219,9 +215,8 @@ def test_validate_missing_duration_key_not_live_fails_cleanly():
     info = live_info(is_live=False, live_status="not_live")
     del info["url"]
     assert "duration" not in info
-    with mock_ydl_info(info):
-        with pytest.raises(ValidationFailedError) as exc_info:
-            item.validate()
+    with mock_ydl_info(info), pytest.raises(ValidationFailedError) as exc_info:
+        item.validate()
     msg = exc_info.value.msg
     assert msg is not None and "Unable to download" in msg
     assert item.ready == "failed"
@@ -233,9 +228,8 @@ def test_validate_none_duration_not_live_fails_without_typeerror():
     item = make_item()
     info = live_info(is_live=False, live_status="not_live", duration=None)
     del info["url"]
-    with mock_ydl_info(info):
-        with pytest.raises(ValidationFailedError) as exc_info:
-            item.validate()
+    with mock_ydl_info(info), pytest.raises(ValidationFailedError) as exc_info:
+        item.validate()
     msg = exc_info.value.msg
     assert msg is not None and "Unable to download" in msg
     assert item.ready == "failed"
@@ -289,9 +283,11 @@ def test_refresh_live_stream_raises_when_broadcast_ended():
 
     ended_info = live_info(is_live=False, live_status="post_live", duration=3600)
     del ended_info["url"]
-    with mock_ydl_info(ended_info):
-        with pytest.raises(PreparationFailedError) as exc_info:
-            item.refresh_live_stream()
+    with (
+        mock_ydl_info(ended_info),
+        pytest.raises(PreparationFailedError) as exc_info,
+    ):
+        item.refresh_live_stream()
     msg = exc_info.value.msg
     assert msg is not None and "not live anymore" in msg
     assert item.stream_url == ""
@@ -304,9 +300,8 @@ def test_refresh_live_stream_raises_on_extraction_error():
     item.prepare()
 
     err = yt_dlp.utils.DownloadError("HTTP Error 403: Forbidden")
-    with mock_ydl(err):
-        with pytest.raises(PreparationFailedError):
-            item.refresh_live_stream()
+    with mock_ydl(err), pytest.raises(PreparationFailedError):
+        item.refresh_live_stream()
 
 
 def test_live_item_dict_roundtrip_persists_flag_not_stream_url():
@@ -436,9 +431,8 @@ def test_vod_stream_refresh_fails_cleanly_on_error():
         item.validate()
     item.prepare()
     err = yt_dlp.utils.DownloadError("HTTP Error 403: Forbidden")
-    with mock_ydl(err):
-        with pytest.raises(PreparationFailedError):
-            item.refresh_stream_url()
+    with mock_ydl(err), pytest.raises(PreparationFailedError):
+        item.refresh_stream_url()
 
 
 def test_vod_stream_cache_starts_background_download():
@@ -542,9 +536,8 @@ def test_download_uses_bitrate_selected_format():
     assert item.audio_format_id == "250"
     item.ready = "validated"
     err = yt_dlp.utils.DownloadError("boom")
-    with mock_ydl(err) as mocked:
-        with pytest.raises(PreparationFailedError):
-            item.prepare()
+    with mock_ydl(err) as mocked, pytest.raises(PreparationFailedError):
+        item.prepare()
     ydl_opts = mocked.call_args[0][0]
     assert ydl_opts["format"] == "250"
 
@@ -556,9 +549,8 @@ def test_download_legacy_format_without_bitrate_target():
     assert item.audio_format_id is None
     item.ready = "validated"
     err = yt_dlp.utils.DownloadError("boom")
-    with mock_ydl(err) as mocked:
-        with pytest.raises(PreparationFailedError):
-            item.prepare()
+    with mock_ydl(err) as mocked, pytest.raises(PreparationFailedError):
+        item.prepare()
     ydl_opts = mocked.call_args[0][0]
     assert ydl_opts["format"] == "bestaudio/best"
 
@@ -686,9 +678,11 @@ def test_refresh_live_stream_falls_back_to_pipe_mode(monkeypatch):
     assert item.stream_url == ""
 
     # A broadcast that actually ended still raises live_ended.
-    with mock_ydl_info(live_info(is_live=False, live_status="not_live")):
-        with pytest.raises(PreparationFailedError):
-            item.refresh_live_stream()
+    with (
+        mock_ydl_info(live_info(is_live=False, live_status="not_live")),
+        pytest.raises(PreparationFailedError),
+    ):
+        item.refresh_live_stream()
 
 
 def test_validate_recovers_from_pipe_mode_to_direct_stream(monkeypatch):

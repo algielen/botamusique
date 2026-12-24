@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-import audioop
-from html import escape
+import contextlib
 import logging
 import logging.handlers
 import math
@@ -18,8 +16,12 @@ import time
 import traceback
 import types
 from argparse import Namespace
+from collections.abc import Callable
 from configparser import ConfigParser
-from typing import Any, Callable, cast
+from html import escape
+from typing import Any, cast
+
+import audioop
 
 from botamusique import util
 from botamusique.constants import tr_cli as tr
@@ -47,7 +49,6 @@ from pymumble_py3.pymumble_constants import (
     PYMUMBLE_CLBK_USERUPDATED,
     PYMUMBLE_CONN_STATE_FAILED,
 )
-
 
 # Live stream auto-reconnect policy: maximum consecutive quick failures before
 # giving up on a broadcast, and how many seconds of audio must have played
@@ -131,20 +132,11 @@ class MumbleBot:
         self.live_reconnect_blocked = False
         self._live_reconnect_attempts = 0
 
-        if args.host:
-            host = args.host
-        else:
-            host = self.config.get("server", "host")
+        host = args.host or self.config.get("server", "host")
 
-        if args.port:
-            port = args.port
-        else:
-            port = self.config.getint("server", "port")
+        port = args.port or self.config.getint("server", "port")
 
-        if args.password:
-            password = args.password
-        else:
-            password = self.config.get("server", "password")
+        password = args.password or self.config.get("server", "password")
 
         if args.channel:
             self.channel = args.channel
@@ -168,10 +160,7 @@ class MumbleBot:
                 tls_verify,
             )
             tls_verify = "off"
-        if tls_verify == "on":
-            verify_mode = ssl.CERT_REQUIRED
-        else:
-            verify_mode = ssl.CERT_NONE
+        verify_mode = ssl.CERT_REQUIRED if tls_verify == "on" else ssl.CERT_NONE
         ca_bundle = self.config.get("server", "tls_ca_bundle", fallback="").strip()
         tls_cafile = util.solve_filepath(ca_bundle) if ca_bundle else None
         if tls_verify == "on" and ca_bundle and not tls_cafile:
@@ -285,8 +274,8 @@ class MumbleBot:
         )
 
         if (
-            not self.db.has_option("bot", "ducking")
-            and self.config.getboolean("bot", "ducking")
+            (not self.db.has_option("bot", "ducking")
+            and self.config.getboolean("bot", "ducking"))
             or self.config.getboolean("bot", "ducking")
         ):
             self.is_ducking = True
@@ -308,9 +297,10 @@ class MumbleBot:
             "pause_resume",
             "stop",
         ]:
-            user_change_callback = lambda user, action: threading.Thread(
-                target=self.users_changed, args=(user, action), daemon=True
-            ).start()
+            def user_change_callback(user, action) -> None:
+                threading.Thread(
+                    target=self.users_changed, args=(user, action), daemon=True
+                ).start()
             self.mumble.callbacks.set_callback(
                 PYMUMBLE_CLBK_USERREMOVED, user_change_callback
             )
@@ -330,7 +320,7 @@ class MumbleBot:
     # Set the CTRL+C shortcut
     def ctrl_caught(self, signal: int, frame: types.FrameType | None) -> None:
         self.log.info(
-            "\nSIGINT caught, quitting, {} more to kill".format(2 - self.nb_exit)
+            f"\nSIGINT caught, quitting, {2 - self.nb_exit} more to kill"
         )
 
         if self.nb_exit > 1:
@@ -436,13 +426,12 @@ class MumbleBot:
                 + " — the bot may not function correctly."
             )
             self.log.warning(warning)
-            try:
+            # Can't send message if we lack TextMessage permission.
+            with contextlib.suppress(Exception):
                 self.send_channel_msg(
                     f"⚠ Missing permissions in this channel: {', '.join(missing)}. "
                     "The bot may not function correctly."
                 )
-            except Exception:
-                pass  # can't send message if we lack TextMessage permission
         else:
             self.log.info(
                 "bot: permission check passed for channel '%s'",
@@ -557,7 +546,7 @@ class MumbleBot:
 
                     if len(matches) == 1:
                         self.log.info(
-                            "bot: {:s} matches {:s}".format(command, matches[0])
+                            f"bot: {command:s} matches {matches[0]:s}"
                         )
                         command_exc = matches[0]
 
@@ -591,7 +580,7 @@ class MumbleBot:
                 self.cmd_handle[command_exc]["handle"](
                     self, user, text, command_exc, argument
                 )
-            except:
+            except Exception:
                 error_traceback = traceback.format_exc()
                 error = error_traceback.rstrip().split("\n")[-1]
                 self.log.error(
@@ -618,10 +607,7 @@ class MumbleBot:
 
     def is_admin(self, user: str) -> bool:
         list_admin = self.config.get("bot", "admin").rstrip().split(";")
-        if user in list_admin:
-            return True
-        else:
-            return False
+        return user in list_admin
 
     # =======================
     #   Other Mumble Events
@@ -632,7 +618,7 @@ class MumbleBot:
         own_channel = self.mumble.channels[self.myself["channel_id"]]
 
         # Build set of unique usernames
-        users = set([user.get_property("name") for user in own_channel.get_users()])
+        users = {user.get_property("name") for user in own_channel.get_users()}
 
         # Exclude all bots from the set of usernames
         users = users.difference(self.bots)
@@ -860,16 +846,12 @@ class MumbleBot:
     def _kill_playback(self) -> None:
         """Kill the current ffmpeg process and any yt-dlp pipe feeder."""
         if self._pipe_proc is not None:
-            try:
+            with contextlib.suppress(Exception):
                 self._pipe_proc.kill()
-            except Exception:
-                pass
             self._pipe_proc = None
         if self.thread is not None:
-            try:
+            with contextlib.suppress(Exception):
                 self.thread.kill()
-            except Exception:
-                pass
             self.thread = None
 
     def _drain_stderr(self, proc: sp.Popen) -> None:
@@ -1277,11 +1259,11 @@ class MumbleBot:
         if self._display_rms:
             if rms < self.ducking_threshold:
                 print(
-                    "%6d/%6d  " % (rms, self._max_rms) + "-" * int(rms / 200), end="\r"
+                    f"{rms:6d}/{self._max_rms:6d}  " + "-" * int(rms / 200), end="\r"
                 )
             else:
                 print(
-                    "%6d/%6d  " % (rms, self._max_rms)
+                    f"{rms:6d}/{self._max_rms:6d}  "
                     + "-" * int(self.ducking_threshold / 200)
                     + "+" * int((rms - self.ducking_threshold) / 200),
                     end="\r",
@@ -1409,7 +1391,7 @@ class MumbleBot:
 
         if (
             not music_wrapper
-            or not music_wrapper.id == self.pause_at_id
+            or music_wrapper.id != self.pause_at_id
             or not music_wrapper.is_ready()
         ):
             self.playhead = 0

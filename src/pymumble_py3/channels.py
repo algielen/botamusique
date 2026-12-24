@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 from threading import Lock
 from typing import Any
 
@@ -64,14 +63,14 @@ class Channels(dict):
                     break
 
             if not found:  # channel not found
-                err = "Cannot find channel %s" % str(tree)
+                err = f"Cannot find channel {tree!s}"
                 raise UnknownChannelError(err)
 
         return current
 
     def get_childs(self, channel: dict[str, Any]) -> list[dict[str, Any]]:
         """Get the child channels of a channel in a list"""
-        childs = list()
+        childs = []
 
         for item in self.values():
             if item.get('parent') is not None and item["parent"] == channel["channel_id"]:
@@ -81,7 +80,7 @@ class Channels(dict):
 
     def get_descendants(self, channel: dict[str, Any]) -> list[list[dict[str, Any]]]:
         """Get all the descendant of a channel, in nested lists"""
-        descendants = list()
+        descendants = []
 
         for subchannel in self.get_childs(channel):
             descendants.append(self.get_childs(subchannel))
@@ -90,7 +89,7 @@ class Channels(dict):
 
     def get_tree(self, channel: dict[str, Any]) -> list[dict[str, Any]]:
         """Get the whole list of channels, in a multidimensional list"""
-        tree = list()
+        tree = []
 
         current = channel
 
@@ -111,7 +110,7 @@ class Channels(dict):
             if obj["name"] == name:
                 return obj
 
-        err = "Channel %s does not exists" % name
+        err = f"Channel {name} does not exists"
         raise UnknownChannelError(err)
 
     def new_channel(self, parent_id: int, name: str, temporary: bool = False) -> None:
@@ -154,7 +153,7 @@ class Channel(dict):
 
     def update(self, message: Any) -> dict[str, Any]:  # ty: ignore[incompatible-method-override] -- protocol-message update, intentionally shadows MutableMapping.update
         """Update a channel based on an incoming message"""
-        actions = dict()
+        actions = {}
 
         for (field, value) in message.ListFields():
             if field.name in ("session", "actor", "description_hash"):
@@ -191,7 +190,7 @@ class Channel(dict):
 
     def update_field(self, name: str, field: Any) -> dict[str, Any]:
         """Update one value"""
-        actions = dict()
+        actions = {}
         if name not in self or self[name] != field:
             self[name] = field
             actions[name] = field
@@ -225,9 +224,10 @@ class Channel(dict):
         if len(message) > self.mumble_object.get_max_image_length() != 0:
             raise ImageTooBigError(self.mumble_object.get_max_image_length())
 
-        if not ("<img" in message and "src" in message):
-            if len(message) > self.mumble_object.get_max_message_length() != 0:
-                raise TextTooLongError(self.mumble_object.get_max_message_length())
+        if not ("<img" in message and "src" in message) and (
+            len(message) > self.mumble_object.get_max_message_length() != 0
+        ):
+            raise TextTooLongError(self.mumble_object.get_max_message_length())
 
         session = self.mumble_object.users.myself_session
 

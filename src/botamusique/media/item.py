@@ -40,10 +40,10 @@ class BaseItem:
         self.duration = d["duration"]
 
     def is_ready(self) -> bool:
-        return True if self.ready == "yes" else False
+        return self.ready == "yes"
 
     def is_failed(self) -> bool:
-        return True if self.ready == "failed" else False
+        return self.ready == "failed"
 
     def validate(self) -> bool:
         raise ValidationFailedError(None)

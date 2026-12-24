@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 
 PYMUMBLE_VERSION = "2.0"
 
@@ -15,8 +14,8 @@ PYMUMBLE_LOOP_RATE = 0.01   # pause done between two iteration of the main loop 
 # Constants
 # ============================================================================
 PYMUMBLE_PROTOCOL_VERSION = (1, 4, 287)
-PYMUMBLE_VERSION_STRING = "PyMumble %s" % PYMUMBLE_VERSION
-PYMUMBLE_OS_STRING = "PyMumble %s" % PYMUMBLE_VERSION
+PYMUMBLE_VERSION_STRING = f"PyMumble {PYMUMBLE_VERSION}"
+PYMUMBLE_OS_STRING = f"PyMumble {PYMUMBLE_VERSION}"
 PYMUMBLE_OS_VERSION_STRING = "Python %s - %s %s"
 
 PYMUMBLE_PING_DELAY = 10  # interval between 2 pings in sec

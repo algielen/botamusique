@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 
 
 class CodecNotSupportedError(Exception):
@@ -78,7 +77,7 @@ class TextTooLongError(Exception):
         self.value = value
 
     def __str__(self) -> str:
-        return 'Maximum Text allowed length: {}'.format(self.value)
+        return f'Maximum Text allowed length: {self.value}'
 
 
 class ImageTooBigError(Exception):
@@ -88,7 +87,7 @@ class ImageTooBigError(Exception):
         self.value = value
 
     def __str__(self) -> str:
-        return 'Maximum Text/Image allowed length: {}'.format(self.value)
+        return f'Maximum Text/Image allowed length: {self.value}'
 
 
 class ACLChanGroupNotExist(Exception):
@@ -98,4 +97,4 @@ class ACLChanGroupNotExist(Exception):
         self.value = value
 
     def __str__(self) -> str:
-        return 'ACL ChanGroup does not exist: {}'.format(self.value)
+        return f'ACL ChanGroup does not exist: {self.value}'

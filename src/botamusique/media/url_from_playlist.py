@@ -1,8 +1,8 @@
 import hashlib
 import logging
-from html import escape
 import threading
 from configparser import ConfigParser
+from html import escape
 from typing import Any
 
 import yt_dlp as youtube_dl
@@ -32,7 +32,7 @@ def get_playlist_info(url: str, config: ConfigParser, start_index: int = 0, user
 
     with youtube_dl.YoutubeDL(ydl_opts) as ydl:
         attempts = config.getint('bot', 'download_attempts')
-        for i in range(attempts):
+        for _ in range(attempts):
             items = []
             try:
                 info = ydl.extract_info(url, download=False)
@@ -41,7 +41,7 @@ def get_playlist_info(url: str, config: ConfigParser, start_index: int = 0, user
                 for j in range(start_index, min(len(info['entries']),
                                                 start_index + config.getint('bot', 'max_track_playlist'))):
                     # Unknow String if No title into the json
-                    title = info['entries'][j]['title'] if 'title' in info['entries'][j] else "Unknown Title"
+                    title = info['entries'][j].get('title', "Unknown Title")
                     # Add youtube url if the url in the json isn't a full url
                     item_url = info['entries'][j]['url'] if info['entries'][j]['url'][0:4] == 'http' \
                         else "https://www.youtube.com/watch?v=" + info['entries'][j]['url']
@@ -74,7 +74,7 @@ class PlaylistURLItem(URLItem):
         self.type = "url_from_playlist"
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any], tmp_folder: str, config: ConfigParser, settings_db: SettingsDatabase) -> 'PlaylistURLItem':
+    def from_dict(cls, d: dict[str, Any], tmp_folder: str, config: ConfigParser, settings_db: SettingsDatabase) -> PlaylistURLItem:
         instance = cls.__new__(cls)
         BaseItem.__init__(instance)
         instance._load_base_from_dict(d)
@@ -109,11 +109,7 @@ class PlaylistURLItem(URLItem):
         return tmp_dict
 
     def format_debug_string(self) -> str:
-        return "[url] {title} ({url}) from playlist {playlist}".format(
-            title=self.title,
-            url=self.url,
-            playlist=self.playlist_title
-        )
+        return f"[url] {self.title} ({self.url}) from playlist {self.playlist_title}"
 
     def format_song_string(self, user: str) -> str:
         return tr("url_from_playlist_item",

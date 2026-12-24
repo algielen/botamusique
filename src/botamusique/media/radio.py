@@ -121,7 +121,7 @@ class RadioItem(BaseItem):
         self.type = "radio"
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "RadioItem":
+    def from_dict(cls, d: dict[str, Any]) -> RadioItem:
         instance = cls.__new__(cls)
         BaseItem.__init__(instance)
         instance._load_base_from_dict(d)
@@ -152,7 +152,7 @@ class RadioItem(BaseItem):
         return dict
 
     def format_debug_string(self) -> str:
-        return "[radio] {name} ({url})".format(name=self.title, url=self.url)
+        return f"[radio] {self.title} ({self.url})"
 
     def format_song_string(self, user: str) -> str:
         return tr(

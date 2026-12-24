@@ -11,8 +11,14 @@ Mumble source tree or at <https://www.mumble.info/LICENSE>.
 
 import pytest
 
-from pymumble_py3.crypto import CryptStateOCB2, AES_BLOCK_SIZE, EncryptFailedException, DecryptFailedException
-from pymumble_py3.crypto import ocb_encrypt, ocb_decrypt
+from pymumble_py3.crypto import (
+    AES_BLOCK_SIZE,
+    CryptStateOCB2,
+    DecryptFailedException,
+    EncryptFailedException,
+    ocb_decrypt,
+    ocb_encrypt,
+)
 
 
 @pytest.fixture()
@@ -38,10 +44,8 @@ def test_reverserecovery():
 
     crypted = [enc.encrypt(secret) for _ in range(128)]
 
-    i = 0
-    for crypt in reversed(crypted[-30:]):
+    for i, crypt in enumerate(reversed(crypted[-30:])):
         print(i)
-        i += 1
         dec.decrypt(crypt, len(secret))
     for crypt in reversed(crypted[:-30]):
         with pytest.raises(DecryptFailedException):
@@ -54,7 +58,7 @@ def test_reverserecovery():
     crypted = [enc.encrypt(secret) for _ in range(512)]
 
     for crypt in crypted:
-        decr = dec.decrypt(crypt, len(secret))
+        dec.decrypt(crypt, len(secret))
     for crypt in crypted:
         with pytest.raises(DecryptFailedException):
             dec.decrypt(crypt, len(secret))
@@ -83,14 +87,14 @@ def test_ivrecovery():
         dec.decrypt(crypted, len(secret))
 
     # Recover from lost packet.
-    for i in range(16):
+    for _ in range(16):
         crypted = enc.encrypt(secret)
     decr = dec.decrypt(crypted, len(secret))
 
     # Wraparound.
-    for i in range(128):
+    for _ in range(128):
         dec.uiLost = 0
-        for j in range(15):
+        for _ in range(15):
             crypted = enc.encrypt(secret)
         decr = dec.decrypt(crypted, len(secret))
         assert dec.uiLost == 14
@@ -98,7 +102,7 @@ def test_ivrecovery():
     assert enc.encrypt_iv == dec.decrypt_iv
 
     # Wrap too far
-    for i in range(257):
+    for _ in range(257):
         crypted = enc.encrypt(secret)
 
     with pytest.raises(DecryptFailedException):
@@ -115,7 +119,7 @@ def test_testvectors(rawkey):
     cs = CryptStateOCB2()
     cs.set_key(rawkey, rawkey, rawkey)
 
-    _, tag = ocb_encrypt(cs._aes, bytes(), rawkey)
+    _, tag = ocb_encrypt(cs._aes, b"", rawkey)
 
     blanktag = bytes((0xBF,0x31,0x08,0x13,0x07,0x73,0xAD,0x5E,0xC7,0x0E,0xC6,0x9E,0x78,0x75,0xA7,0xB0))
     assert len(blanktag) == AES_BLOCK_SIZE
@@ -136,7 +140,7 @@ def test_authcrypt(rawkey, nonce):
     cs = CryptStateOCB2()
     for ll in range(128):
         cs.set_key(rawkey, nonce, nonce)
-        src = bytes((i + 1 for i in range(ll)))
+        src = bytes(i + 1 for i in range(ll))
 
         encrypted, enctag = ocb_encrypt(cs._aes, src, nonce)
         decrypted, dectag = ocb_decrypt(cs._aes, encrypted, nonce, len(src))
@@ -170,7 +174,7 @@ def test_xexstarAttack(rawkey, nonce):
     with pytest.raises(DecryptFailedException):
         dc, dct = ocb_decrypt(cs._aes, encrypted, nonce, AES_BLOCK_SIZE)
         print(dc, dct, enctag == dct)
-    decrypted, dectag = ocb_decrypt(cs._aes, encrypted, nonce, AES_BLOCK_SIZE, insecure=True)
+    _decrypted, dectag = ocb_decrypt(cs._aes, encrypted, nonce, AES_BLOCK_SIZE, insecure=True)
 
     # Verify forged tag (should match if attack is properly implemented)
     assert enctag == dectag
@@ -188,4 +192,4 @@ def test_tamper(rawkey, nonce):
         with pytest.raises(DecryptFailedException):
             cs.decrypt(encrypted, len(msg))
         encrypted[i // 8] ^= 1 << (i % 8)
-    decrypted = cs.decrypt(encrypted, len(msg))
+    cs.decrypt(encrypted, len(msg))
