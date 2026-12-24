@@ -232,7 +232,8 @@ class URLItem(BaseItem):
 
         user_agent = self.config.get('youtube_dl', 'user_agent')
         if user_agent:
-            youtube_dl.utils.std_headers['User-Agent'] = self.config.get('youtube_dl', 'user_agent')
+            # yt-dlp's type stubs don't declare std_headers, but it exists at runtime
+            youtube_dl.utils.std_headers['User-Agent'] = self.config.get('youtube_dl', 'user_agent')  # ty: ignore[missing-attribute]
 
         last_error: Exception | None = None
         with youtube_dl.YoutubeDL(ydl_opts) as ydl:
@@ -349,7 +350,8 @@ class URLItem(BaseItem):
 
         user_agent = self.config.get('youtube_dl', 'user_agent')
         if user_agent:
-            youtube_dl.utils.std_headers['User-Agent'] = self.config.get('youtube_dl', 'user_agent')
+            # yt-dlp's type stubs don't declare std_headers, but it exists at runtime
+            youtube_dl.utils.std_headers['User-Agent'] = self.config.get('youtube_dl', 'user_agent')  # ty: ignore[missing-attribute]
 
         with youtube_dl.YoutubeDL(ydl_opts) as ydl:
             attempts = self.config.getint('bot', 'download_attempts')
@@ -391,7 +393,7 @@ class URLItem(BaseItem):
             self.thumbnail = self._prepare_thumbnail(im)
 
     def _prepare_thumbnail(self, im: Image.Image) -> str:
-        im.thumbnail((100, 100), Image.LANCZOS)
+        im.thumbnail((100, 100), Image.Resampling.LANCZOS)
         buffer = BytesIO()
         im = im.convert('RGB')
         im.save(buffer, format="JPEG")

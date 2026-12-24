@@ -53,7 +53,8 @@ def test_validate_drm_error_message():
     with mock_ydl(err):
         with pytest.raises(ValidationFailedError) as exc_info:
             item.validate()
-    assert "DRM-protected" in exc_info.value.msg
+    msg = exc_info.value.msg
+    assert msg is not None and "DRM-protected" in msg
     assert item.ready == "failed"
 
 
@@ -63,7 +64,8 @@ def test_validate_generic_error_message():
     with mock_ydl(err):
         with pytest.raises(ValidationFailedError) as exc_info:
             item.validate()
-    assert "Unable to download" in exc_info.value.msg
+    msg = exc_info.value.msg
+    assert msg is not None and "Unable to download" in msg
     assert item.ready == "failed"
 
 
@@ -74,7 +76,8 @@ def test_prepare_drm_error_message():
     with mock_ydl(err):
         with pytest.raises(PreparationFailedError) as exc_info:
             item.prepare()
-    assert "DRM-protected" in exc_info.value.msg
+    msg = exc_info.value.msg
+    assert msg is not None and "DRM-protected" in msg
     assert item.ready == "failed"
 
 

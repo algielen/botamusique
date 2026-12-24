@@ -18,7 +18,7 @@ import traceback
 import types
 from argparse import Namespace
 from configparser import ConfigParser
-from typing import Any, Callable
+from typing import Any, Callable, cast
 
 from botamusique import util
 from botamusique.constants import tr_cli as tr
@@ -100,7 +100,7 @@ class MumbleBot:
         self.nb_exit = 0
 
         # Related to ffmpeg thread
-        self.thread = None
+        self.thread: sp.Popen[bytes] | None = None
         self._stderr_queue: queue.Queue[str] = queue.Queue()
         self.read_pcm_size = 0
         self.pcm_buffer_size = 0
@@ -370,10 +370,12 @@ class MumbleBot:
 
     def join_channel(self) -> None:
         if self.channel:
+            # pymumble annotates find_by_* as returning dict, but channels are
+            # Channel objects (a dict subclass) with move_in() at runtime
             if "/" in self.channel:
-                self.mumble.channels.find_by_tree(self.channel.split("/")).move_in()
+                self.mumble.channels.find_by_tree(self.channel.split("/")).move_in()  # ty: ignore[missing-attribute]
             else:
-                self.mumble.channels.find_by_name(self.channel).move_in()
+                self.mumble.channels.find_by_name(self.channel).move_in()  # ty: ignore[missing-attribute]
 
     # =======================
     #       Permissions
@@ -712,13 +714,15 @@ class MumbleBot:
 
         self._stderr_queue = queue.Queue()
         try:
-            self.thread = sp.Popen(
+            # cast: the **options unpacking prevents ty from resolving Popen's
+            # overloads (it infers Popen[str]); stdout is binary at runtime
+            self.thread = cast(sp.Popen[bytes], sp.Popen(
                 command,
                 stdout=sp.PIPE,
                 stderr=sp.PIPE if self.redirect_ffmpeg_log else None,
                 bufsize=self.pcm_buffer_size,
                 **options,
-            )
+            ))
         except BaseException:
             if source:
                 source.close()
@@ -828,7 +832,8 @@ class MumbleBot:
 
                 break
             except ValidationFailedError as e:
-                self.send_channel_msg(e.msg)
+                if e.msg:
+                    self.send_channel_msg(e.msg)
                 self.playlist.remove_by_id(next_item.id)
                 self.cache.free_and_delete(next_item.id)
 
@@ -856,7 +861,8 @@ class MumbleBot:
             if item.is_ready():
                 return True
         except ValidationFailedError as e:
-            self.send_channel_msg(e.msg)
+            if e.msg:
+                self.send_channel_msg(e.msg)
             self.playlist.remove_by_id(item.id)
             self.cache.free_and_delete(item.id)
             return False
@@ -867,7 +873,8 @@ class MumbleBot:
                 self.playlist.version += 1
             return True
         except PreparationFailedError as e:
-            self.send_channel_msg(e.msg)
+            if e.msg:
+                self.send_channel_msg(e.msg)
             return False
 
     # =======================
@@ -1009,7 +1016,8 @@ class MumbleBot:
                                 self.playhead = 0
 
                             except ValidationFailedError as e:
-                                self.send_channel_msg(e.msg)
+                                if e.msg:
+                                    self.send_channel_msg(e.msg)
                                 self.playlist.remove_by_id(current.id)
                                 self.cache.free_and_delete(current.id)
                     else:
@@ -1156,7 +1164,8 @@ class MumbleBot:
 
         current = self.playlist.current_item()
 
-        self.start_download(current)
+        if current is not None:
+            self.start_download(current)
         self.is_pause = False
         self.wait_for_ready = True
         self.song_start_at = -1
