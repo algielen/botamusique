@@ -1,5 +1,4 @@
 import logging
-import os
 import threading
 from configparser import ConfigParser
 from typing import Any
@@ -13,26 +12,11 @@ from botamusique.media.item import BaseItem
 from botamusique.media.radio import RadioItem
 from botamusique.media.url import URLItem
 from botamusique.media.url_from_playlist import PlaylistURLItem
+from botamusique.util import solve_filepath
 
 
 class ItemNotCachedError(Exception):
     pass
-
-
-def solve_filepath(path: str) -> str:
-    if not path:
-        return ''
-
-    # isabs (not path[0] == '/'): Windows drive-letter (C:\...) and UNC
-    # paths are absolute too; treating them as relative joined them onto the
-    # module directory and sent downloads to a mangled path.
-    if os.path.isabs(path):
-        return path
-    elif os.path.exists(path):
-        return path
-    else:
-        mydir = os.path.dirname(os.path.realpath(__file__))
-        return mydir + '/' + path
 
 
 class MusicCache(dict):

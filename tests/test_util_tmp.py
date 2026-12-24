@@ -101,12 +101,16 @@ def test_solve_filepath_returns_absolute_missing_path_unchanged(tmp_path):
     paths (C:\\...) as relative and joined them onto the module directory, so
     downloads landed in a mangled path (observed as src/.../media/C#/...)
     while item.path kept the unsanitized colon path and never matched.
+
+    solve_filepath lives in botamusique.util only; media.cache imports it
+    from there (consolidated duplicate, handover A5).
     """
-    from botamusique.media.cache import solve_filepath as cache_solve_filepath
+    from botamusique.media import cache as cache_module
     from botamusique.util import solve_filepath as util_solve_filepath
+
+    assert cache_module.solve_filepath is util_solve_filepath
 
     missing = str(tmp_path / 'does-not-exist' / 'downloads')
     assert os.path.isabs(missing)
     assert not os.path.exists(missing)
     assert util_solve_filepath(missing) == missing
-    assert cache_solve_filepath(missing) == missing
