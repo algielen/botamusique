@@ -29,9 +29,10 @@ from botamusique.localfiles import (
     cache_location,
     subprocess_input,
 )
-from botamusique.media.cache import CachedItemWrapper, MusicCache
+from botamusique.media.cache import CachedItemWrapper, ItemNotCachedError, MusicCache
 from botamusique.media.item import PreparationFailedError, ValidationFailedError
 from botamusique.media.playlist import BasePlaylist
+from botamusique.media.url import URLItem
 from pymumble_py3.mumble import Mumble
 from pymumble_py3.pymumble_constants import (
     MUMBLE_PERM_ENTER,
@@ -45,6 +46,15 @@ from pymumble_py3.pymumble_constants import (
     PYMUMBLE_CLBK_USERUPDATED,
     PYMUMBLE_CONN_STATE_FAILED,
 )
+
+
+# Live stream auto-reconnect policy: maximum consecutive quick failures before
+# giving up on a broadcast, and how many seconds of audio must have played
+# since the last launch for a failure to count as "not quick". A long playback
+# followed by a failure usually means the stream URL expired, not that the
+# stream is broken.
+LIVE_MAX_CONSECUTIVE_RECONNECTS = 5
+LIVE_RECONNECT_RESET_SECONDS = 30
 
 
 class MumbleBot:
@@ -105,6 +115,12 @@ class MumbleBot:
 
         #
         self.on_interrupting = False
+
+        # Live stream auto-reconnect state (see _try_relaunch_live).
+        # live_reconnect_blocked is set by interrupt() on any user playback
+        # intent (skip/stop/pause) and cleared at every launch.
+        self.live_reconnect_blocked = False
+        self._live_reconnect_attempts = 0
 
         if args.host:
             host = args.host
@@ -628,7 +644,16 @@ class MumbleBot:
     def launch_music(
         self, music_wrapper: CachedItemWrapper, start_from: float = 0
     ) -> None:
-        assert music_wrapper.is_ready()
+        if not music_wrapper.is_ready():
+            # The item's state changed concurrently (e.g. a background
+            # validation re-detected that a live broadcast has ended):
+            # nothing to play. The main loop will move on.
+            self.log.warning(
+                "bot: item not ready at launch, skipping: %s",
+                music_wrapper.format_debug_string(),
+            )
+            return
+        self.live_reconnect_blocked = False
 
         uri = music_wrapper.uri()
 
@@ -648,7 +673,8 @@ class MumbleBot:
         source = None
         options = {}
         item = music_wrapper.item()
-        if item.type in ("file", "url"):
+        live_item = item if isinstance(item, URLItem) and item.is_live else None
+        if item.type in ("file", "url") and live_item is None:
             if item.type == "file":
                 store, name = LocalFiles(self.music_folder), item.path
             else:
@@ -656,12 +682,20 @@ class MumbleBot:
             source = store.open(name)
             input_path, options = subprocess_input(source)
             uri = input_path or uri
+        if live_item is not None:
+            # Live broadcast: ffmpeg streams the resolved URL directly (same
+            # mechanism as radio items). Seeking is meaningless on a live
+            # stream, so always start at the live edge.
+            start_from = 0
 
-        command = (
-            "ffmpeg",
-            "-v",
-            ffmpeg_debug,
-            "-nostdin",
+        command = ["ffmpeg", "-v", ffmpeg_debug, "-nostdin"]
+        if live_item is not None and live_item.stream_headers:
+            # Pass through the HTTP headers yt-dlp resolved (e.g. User-Agent).
+            command += [
+                "-headers",
+                "".join(f"{k}: {v}\r\n" for k, v in live_item.stream_headers.items()),
+            ]
+        command += [
             "-i",
             uri,
             "-ss",
@@ -673,7 +707,7 @@ class MumbleBot:
             "-ar",
             "48000",
             "-",
-        )
+        ]
         self.log.debug("bot: execute ffmpeg command: " + " ".join(command))
 
         self._stderr_queue = queue.Queue()
@@ -710,6 +744,75 @@ class MumbleBot:
         if proc.stderr is not None:
             for line in proc.stderr:
                 self._stderr_queue.put(line.decode(errors="replace"))
+
+    @staticmethod
+    def _is_live_item(music_wrapper: CachedItemWrapper) -> bool:
+        try:
+            item = music_wrapper.item()
+        except ItemNotCachedError:
+            return False
+        return isinstance(item, URLItem) and item.is_live
+
+    def _try_relaunch_live(self, music_wrapper: CachedItemWrapper) -> bool:
+        """Try to keep playing a live broadcast whose ffmpeg process died.
+
+        Re-resolves the stream URL (stream URLs expire, e.g. YouTube's after
+        ~6 hours) and relaunches ffmpeg on the same item. Returns True if the
+        stream was relaunched. On permanent failure (broadcast ended,
+        unreachable, or too many consecutive quick failures) the item is
+        removed from the playlist and library, the user is notified, and
+        False is returned.
+        """
+        item = music_wrapper.item()
+        if not isinstance(item, URLItem):
+            return False
+
+        # If audio actually played since the last launch, the failure is
+        # likely an expired URL rather than a broken stream: reset the counter.
+        channels = 2 if self.stereo else 1
+        reset_bytes = LIVE_RECONNECT_RESET_SECONDS * 48000 * channels * 2
+        if self.read_pcm_size >= reset_bytes:
+            self._live_reconnect_attempts = 0
+        self._live_reconnect_attempts += 1
+        if self._live_reconnect_attempts > LIVE_MAX_CONSECUTIVE_RECONNECTS:
+            self.log.error(
+                "bot: live stream %s failed %d times in a row, giving up",
+                item.format_debug_string(),
+                self._live_reconnect_attempts,
+            )
+            self.send_channel_msg(tr("live_ended", item=escape(item.format_title())))
+            self.playlist.remove_by_id(music_wrapper.id)
+            self.cache.free_and_delete(music_wrapper.id)
+            self._live_reconnect_attempts = 0
+            return False
+
+        try:
+            item.refresh_live_stream()
+        except PreparationFailedError as e:
+            self.log.info("bot: live stream ended: %s", item.format_debug_string())
+            if e.msg:
+                self.send_channel_msg(e.msg)
+            self.playlist.remove_by_id(music_wrapper.id)
+            self.cache.free_and_delete(music_wrapper.id)
+            self._live_reconnect_attempts = 0
+            return False
+
+        # The user may have skipped/stopped while we were re-resolving:
+        # do not override their intent.
+        if (
+            self.live_reconnect_blocked
+            or self.wait_for_ready
+            or self.playlist.current_item() is not music_wrapper
+        ):
+            return False
+
+        self.log.info("bot: relaunching live stream %s", item.format_debug_string())
+        self.read_pcm_size = 0
+        self.song_start_at = -1
+        self.playhead = 0
+        self.last_ffmpeg_err = ""
+        self.launch_music(music_wrapper, 0)
+        return True
 
     def async_download_next(self) -> None:
         # Function start if the next music isn't ready
@@ -847,8 +950,28 @@ class MumbleBot:
                 self.thread = None
                 # bot is not paused, but ffmpeg thread has gone.
                 # indicate that last song has finished, or the bot just resumed from pause, or something is wrong.
+                live_attempted = False
+                current = self.playlist.current_item()
                 if (
-                    self.read_pcm_size < self.pcm_buffer_size
+                    current is not None
+                    and not self.wait_for_ready
+                    and not self.live_reconnect_blocked
+                    and self._is_live_item(current)
+                ):
+                    # A live broadcast's ffmpeg died (broadcast ended, stream
+                    # URL expired, network hiccup): try to re-resolve the
+                    # stream and keep playing the same item.
+                    live_attempted = True
+                    if self._try_relaunch_live(current):
+                        continue
+                    # Permanent failure: the item was already removed and the
+                    # user notified. Clear stale error state and fall through
+                    # to the normal next-song logic.
+                    self.last_ffmpeg_err = ""
+
+                if (
+                    not live_attempted
+                    and self.read_pcm_size < self.pcm_buffer_size
                     and self.playlist.current_index != -1
                     and self.last_ffmpeg_err
                 ):
@@ -1056,6 +1179,9 @@ class MumbleBot:
         self.log.info("bot: music stopped.")
 
     def interrupt(self) -> None:
+        # Any user playback intent (skip/stop/pause) blocks live auto-reconnect
+        # until the next launch.
+        self.live_reconnect_blocked = True
         # Kill the ffmpeg thread
         if self.thread:
             self.on_interrupting = True

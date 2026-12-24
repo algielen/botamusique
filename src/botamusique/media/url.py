@@ -10,6 +10,7 @@ from configparser import ConfigParser
 from io import BytesIO
 from typing import Any
 
+import requests
 import yt_dlp as youtube_dl
 from PIL import Image
 
@@ -42,6 +43,13 @@ class URLItem(BaseItem):
         self.keywords = ""
         self.downloading = False
         self.type = "url"
+        # Live broadcast mode (YouTube/Twitch/... live streams): detected
+        # automatically in validate(). Live items are streamed directly by
+        # ffmpeg from the resolved stream URL instead of being downloaded
+        # first (a live broadcast never finishes downloading).
+        self.is_live = False
+        self.stream_url = ""
+        self.stream_headers: dict[str, str] = {}
 
     @classmethod
     def from_dict(cls, d: dict[str, Any], tmp_folder: str, config: ConfigParser, settings_db: SettingsDatabase) -> 'URLItem':
@@ -56,6 +64,11 @@ class URLItem(BaseItem):
         instance.thumbnail = d['thumbnail']
         instance.downloading = False
         instance.type = "url"
+        instance.is_live = d.get('is_live', False)
+        # The stream URL is never persisted: it expires and is re-resolved
+        # on the next validate()/prepare() cycle.
+        instance.stream_url = ""
+        instance.stream_headers = {}
         return instance
 
     @staticmethod
@@ -63,9 +76,15 @@ class URLItem(BaseItem):
         return hashlib.md5(url.encode()).hexdigest()
 
     def uri(self) -> str:
+        if self.is_live:
+            return self.stream_url
         return self.path
 
     def is_ready(self) -> bool:
+        if self.is_live:
+            # Live streams are played from the resolved stream URL directly,
+            # there is no local file to check.
+            return self.ready == 'yes' and bool(self.stream_url)
         if self.downloading or self.ready != 'yes':
             return False
         if self.ready == 'yes' and not os.path.exists(self.path):
@@ -79,8 +98,11 @@ class URLItem(BaseItem):
     def validate(self) -> bool:
         try:
             self.validating_lock.acquire()
-            if self.ready in ['yes', 'validated']:
+            if self.ready in ['yes', 'validated'] and not self.is_live:
                 return True
+            # Live items are always re-validated: whether the broadcast is
+            # still live (and its stream URL still valid) can change at any
+            # time.
 
             if os.path.exists(self.path):
                 self.ready = "yes"
@@ -96,9 +118,11 @@ class URLItem(BaseItem):
             if not info:
                 return False
 
-            # Check if the song is too long and is not whitelisted
+            # Check if the song is too long and is not whitelisted.
+            # Live broadcasts have no duration: this check does not apply.
             max_duration = self.config.getint('bot', 'max_track_duration') * 60
             if max_duration and \
+                    not self.is_live and \
                     not self.settings_db.has_option('url_whitelist', self.url) and \
                     self.duration > max_duration:
                 log.info(
@@ -115,6 +139,15 @@ class URLItem(BaseItem):
 
     # Run in a other thread
     def prepare(self) -> bool:
+        if self.is_live:
+            # Nothing to download: the stream URL was resolved during
+            # validate(). A live broadcast is played while it is happening.
+            if not self.stream_url:
+                self.ready = 'failed'
+                raise PreparationFailedError(tr('live_ended', item=self.format_title()))
+            self.ready = 'yes'
+            self.version += 1  # notify wrapper to save me
+            return True
         if not self.downloading:
             assert self.ready == 'validated'
             return self._download()
@@ -124,8 +157,73 @@ class URLItem(BaseItem):
 
     def _get_info_from_url(self) -> bool | None:
         self.log.info("url: fetching metadata of url %s " % self.url)
+        try:
+            info = self._extract_info()
+        except youtube_dl.utils.DownloadError as e:
+            self.ready = 'failed'
+            self.log.error("url: error while fetching info from the URL")
+            if self._is_drm_error(e):
+                raise ValidationFailedError(tr('drm_protected', item=escape(self.format_title())))
+            raise ValidationFailedError(tr('unable_download', item=escape(self.format_title())))
+
+        if not info:
+            return False
+
+        title = info.get('title')
+        if title:
+            self.title = title.strip()
+            self.keywords = self.title
+
+        # Live detection comes first: yt-dlp omits the 'duration' key entirely
+        # for live streams (it is absent, not None), so the duration must only
+        # be required for non-live items.
+        live_status = info.get('live_status')
+        currently_live = bool(info.get('is_live')) or live_status == 'is_live'
+        if currently_live:
+            # Live broadcast (YouTube/Twitch/...): switch to streaming mode.
+            self.is_live = True
+            self.duration = 0
+            self.stream_url, self.stream_headers = self._select_stream(info)
+            if not self.stream_url:
+                self.ready = 'failed'
+                raise ValidationFailedError(tr('unable_download', item=escape(self.format_title())))
+            self._read_thumbnail_from_url(info.get('thumbnail'))
+            return True
+        if live_status == 'is_upcoming':
+            self.ready = 'failed'
+            raise ValidationFailedError(tr('live_not_started', item=escape(self.format_title())))
+
+        # Not live (anymore): regular download-then-play mode. An item that
+        # was a live broadcast before transitions back to a normal item
+        # (e.g. the URL now points to the recording).
+        self.is_live = False
+        self.stream_url = ""
+        self.stream_headers = {}
+        try:
+            raw_duration = info['duration']
+        except KeyError:
+            # info has no 'duration'
+            self.ready = 'failed'
+            self.log.error("url: no duration in the metadata of %s", self.url)
+            raise ValidationFailedError(tr('unable_download', item=escape(self.format_title())))
+        if raw_duration is None:
+            # Duration unknown and not a live stream.
+            self.ready = 'failed'
+            raise ValidationFailedError(tr('unable_download', item=escape(self.format_title())))
+        self.duration = raw_duration
+        return True
+
+    def _extract_info(self) -> dict[str, Any] | None:
+        """Extract the metadata of the URL with yt-dlp.
+
+        Returns the info dict, or None if the URL returned no info.
+        Raises youtube_dl.utils.DownloadError after all attempts failed.
+        """
         ydl_opts = {
-            'noplaylist': True
+            'noplaylist': True,
+            # Select the best audio format upfront: for live broadcasts the
+            # selected format's direct URL is what ffmpeg will stream from.
+            'format': 'bestaudio/best',
         }
 
         cookie = self.config.get('youtube_dl', 'cookie_file')
@@ -136,29 +234,83 @@ class URLItem(BaseItem):
         if user_agent:
             youtube_dl.utils.std_headers['User-Agent'] = self.config.get('youtube_dl', 'user_agent')
 
-        succeed = False
         last_error: Exception | None = None
         with youtube_dl.YoutubeDL(ydl_opts) as ydl:
             attempts = self.config.getint('bot', 'download_attempts')
             for i in range(attempts):
                 try:
-                    info = ydl.extract_info(self.url, download=False)
-                    self.duration = info['duration']
-                    self.title = info['title'].strip()
-                    self.keywords = self.title
-                    succeed = True
-                    return True
+                    return ydl.extract_info(self.url, download=False)
                 except youtube_dl.utils.DownloadError as e:
                     last_error = e
-                except KeyError:  # info has no 'duration'
-                    break
 
-        if not succeed:
-            self.ready = 'failed'
-            self.log.error("url: error while fetching info from the URL")
-            if last_error and self._is_drm_error(last_error):
-                raise ValidationFailedError(tr('drm_protected', item=escape(self.format_title())))
-            raise ValidationFailedError(tr('unable_download', item=escape(self.format_title())))
+        if last_error is not None:
+            raise last_error
+        return None
+
+    @staticmethod
+    def _select_stream(info: dict[str, Any]) -> tuple[str, dict[str, str]]:
+        """Pick the direct stream URL (and HTTP headers) for ffmpeg.
+
+        With a 'format' option set, yt-dlp puts the selected format's URL in
+        info['url']; fall back to manual best-audio selection otherwise.
+        """
+        url = info.get('url')
+        if url:
+            return url, info.get('http_headers') or {}
+
+        formats = [f for f in info.get('formats') or [] if f.get('url')]
+        audio = [f for f in formats if f.get('acodec') != 'none']
+        candidates = audio or formats
+        if not candidates:
+            return "", {}
+        best = max(candidates, key=lambda f: (f.get('abr') or f.get('tbr') or 0))
+        return best['url'], best.get('http_headers') or {}
+
+    def refresh_live_stream(self) -> bool:
+        """Re-resolve the direct stream URL of a live broadcast.
+
+        Stream URLs expire (e.g. YouTube's after ~6 hours), so the bot calls
+        this when ffmpeg dies mid-broadcast to keep playing. Raises
+        PreparationFailedError if the broadcast has ended or is unreachable.
+        """
+        self.log.info("url: re-resolving live stream %s", self.url)
+        try:
+            info = self._extract_info()
+        except youtube_dl.utils.DownloadError as e:
+            self.log.error("url: error while re-resolving live stream: %s", e)
+            raise PreparationFailedError(tr('unable_download', item=self.format_title()))
+
+        currently_live = bool(info) and (
+            bool(info.get('is_live')) or info.get('live_status') == 'is_live'
+        )
+        if not currently_live:
+            self.stream_url = ""
+            self.stream_headers = {}
+            raise PreparationFailedError(tr('live_ended', item=self.format_title()))
+
+        self.stream_url, self.stream_headers = self._select_stream(info)
+        if not self.stream_url:
+            raise PreparationFailedError(tr('live_ended', item=self.format_title()))
+        if info.get('title'):
+            # Live stream titles change over time: refresh them.
+            self.title = info['title'].strip()
+            self.keywords = self.title
+        self._read_thumbnail_from_url(info.get('thumbnail'))
+        self.ready = 'yes'
+        self.version += 1  # notify wrapper to save me
+        return True
+
+    def _read_thumbnail_from_url(self, url: str | None) -> None:
+        """Fetch the thumbnail of a live stream (nothing is downloaded)."""
+        if not url:
+            return
+        try:
+            response = requests.get(url, timeout=10)
+            im = Image.open(BytesIO(response.content))
+            self.thumbnail = self._prepare_thumbnail(im)
+        except Exception:
+            # The thumbnail is nice-to-have: never break playback for it.
+            self.log.debug("url: could not fetch thumbnail %s", url)
 
     @staticmethod
     def _is_drm_error(error: Exception) -> bool:
@@ -253,6 +405,7 @@ class URLItem(BaseItem):
         dict['path'] = self.path
         dict['title'] = self.title
         dict['thumbnail'] = self.thumbnail
+        dict['is_live'] = self.is_live
 
         return dict
 
@@ -264,8 +417,11 @@ class URLItem(BaseItem):
 
     def format_song_string(self, user: str) -> str:
         if self.ready in ['validated', 'yes']:
+            title = escape(self.title) if self.title else "??"
+            if self.is_live:
+                title = tr("live_badge") + title
             return tr("url_item",
-                      title=escape(self.title) if self.title else "??",
+                      title=title,
                       url=escape(self.url, quote=True),
                       user=escape(user))
         return escape(self.url)
@@ -284,4 +440,4 @@ class URLItem(BaseItem):
         return self.title if self.title else self.url
 
     def display_type(self) -> str:
-        return tr("url")
+        return tr("live") if self.is_live else tr("url")

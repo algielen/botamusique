@@ -85,6 +85,9 @@ class PlaylistURLItem(URLItem):
         instance.url = d['url']
         instance.thumbnail = d['thumbnail']
         instance.downloading = False
+        instance.is_live = d.get('is_live', False)
+        instance.stream_url = ""
+        instance.stream_headers = {}
         # PlaylistURLItem fields
         instance.type = "url_from_playlist"
         instance.playlist_url = d['playlist_url']
