@@ -70,28 +70,78 @@ against real TLS handshakes (`tests/test_tls.py`, `cryptography` dev dep).
   Uploads enforce `max_upload_file_size` (413). Passwords: PBKDF2-SHA256/600k
   with legacy verify + rehash on login.
 - Radio `icy-metaint` unbounded read capped; pymumble debug logs no longer
-  contain the password/tokens; `.dockerignore` excludes secrets and local
-  data from the image build context (Docker build verified).
+  contain the password/tokens; `.dockerignore` and explicit Dockerfile `COPY`
+  inputs exclude secrets and local data from the image build context. The
+  latest remediation adds static regression coverage; it did not rerun an
+  image build.
+
+## Latest security remediation (unreleased)
+
+- Mumble authorization and web-account ownership use registered `user_id`
+  identities (or certificate hashes where applicable), not display names.
+  Legacy admin names fail closed unless an explicit `admin_identity` mapping
+  already exists; new configuration must use stable `id:`/`cert:` entries.
+  Library deletion is admin-only in chat and web routes. A bare
+  legacy web-account name is no longer sufficient to migrate ownership through
+  `!web` or `!password`: those commands fail closed and leave the old row,
+  tokens, and privileges untouched. The web password flow can opt in only after
+  verifying the existing credential; other legacy rows need explicit
+  administrator migration during a maintenance window.
+- Queue/radio/error HTML is escaped at the untrusted interpolation points.
+  Repeat and playlist growth are bounded, duplicate-ID removal is index-safe,
+  and Mumble text callbacks use a bounded daemon worker pool. Validation
+  workers release their lock and drop malformed remote items instead of dying.
+- Web tokens are accepted only through POST forms or Bearer headers, never
+  query strings. CSRF checks run before authentication and compare scheme,
+  host, and effective port. Session cookies set HttpOnly/SameSite and Secure
+  for HTTPS deployments. Payload and access-log redaction covers credentials.
+- URL bans use canonical URLs and are checked before cached/ready returns,
+  during playlist expansion, for radio validation, for secondary streams and
+  thumbnails, and immediately before playback. Numeric IPv4 variants are
+  normalized, and explicit bans compare resolved hostname aliases when the
+  scheme, port, path, and query match; this does not enable private-network
+  blocking. Artwork decoding has byte, dimension, and decoded-memory budgets.
+  Docker builds copy explicit inputs and exclude environment/key files.
+- Radio description JSON is streamed and capped at 64 KiB per endpoint; ICY
+  intervals are clamped to 0–1 MiB and metadata to 64 KiB. Malformed radio
+  metadata is contained. Mumble blob hashes are length-checked, blob retention
+  is capped at 32 entries/4 MiB, malformed audio and unknown-channel ACLs are
+  dropped, and unsupported codecs disable output instead of killing the thread.
+  User-triggered library rescans are coalesced to one per 30 seconds; startup
+  and the explicit admin rescan remain immediate.
+- The post-remediation Sunfire depth run
+  (`.sunfire/runs/20261224-231734-d59c4f`) completed 75/75 files. Its raw
+  report also lists the accepted TLS and opt-in private-SSRF configurations;
+  those are not new regressions and remain documented below. A subsequent
+  bounded regression test confirmed automatic legacy admin-name claiming;
+  that path is now fail-closed too (the submitted Sunfire file could not
+  accept a late finding).
+- Current validation: `406 passed, 4 skipped` with
+  `uv run --no-sync pytest -p no:cacheprovider tests/ -q`;
+  `uv run --no-sync ruff check src tests`, `uv run --no-sync ty check`, and
+  `node --test tests/test_web_text.mjs` pass. A deterministic bounded fuzz
+  check also sent 2,000 in-memory audio payloads through dispatch with no
+  escaped exception. Docker image construction was not rerun for this
+  remediation; static Dockerfile and `.dockerignore` regression tests pass.
 
 ## Known residual risks (accepted)
 
-- SSRF (CWE-918, by design): the bot fetches user-supplied URLs/radio streams
-  via yt-dlp/ffmpeg/requests; only http(s) URLs are accepted, but there is no
-  private-address allowlist because self-hosted streams are a core use case.
-  Trusted Mumble users are the threat boundary here.
+- SSRF (CWE-918): canonical URL bans and bot-owned redirect checks are
+  enforced. Numeric IP forms are normalized and explicit-ban hostname alias
+  comparison is best-effort (DNS answers can change), but private-network
+  destination blocking is **opt-in** to preserve
+  self-hosted streams (`url_block_private_networks = True`, with
+  `url_allowed_networks` for trusted CIDRs). yt-dlp and ffmpeg have independent
+  network stacks and can follow redirects or re-resolve DNS; a filtering HTTP
+  proxy is still required for a hard egress boundary and DNS-rebinding
+  protection. Trusted Mumble users remain the threat boundary when the option
+  is disabled.
 - On POSIX, a leaf renamed over between the delete-open and the unlinkat can
   still be unlinked instead of the validated inode; the post-unlink fstat now
   detects this and raises instead of failing silently. Closing it fully needs
   a delete-by-inode primitive Linux does not offer.
 - Local filesystem races in general require write access to the music/tmp
   folders; the bot runs as a single trusted user against those folders.
-- Admin checks (`is_admin`) match the Mumble display name, which is unique among
-  connected users but not cryptographically bound to a registered account;
-  `web_access_requires_registration` mitigates the web side.
-- `delete_allowed` defaults to True (existing product behavior): library
-  deletion from chat is available to all channel users when enabled.
-- Token-in-URL (`?token=`) remains supported for API links; the web UI uses
-  POST. Tokens are stored hashed and expire per `token_ttl`.
 
 ## Validation
 

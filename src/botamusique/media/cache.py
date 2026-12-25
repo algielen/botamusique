@@ -1,6 +1,7 @@
 import contextlib
 import logging
 import threading
+import time
 from configparser import ConfigParser
 from typing import Any
 
@@ -13,11 +14,15 @@ from botamusique.media.item import BaseItem
 from botamusique.media.radio import RadioItem
 from botamusique.media.url import URLItem
 from botamusique.media.url_from_playlist import PlaylistURLItem
+from botamusique.url_policy import canonicalize_url, legacy_url_id
 from botamusique.util import solve_filepath
 
 
 class ItemNotCachedError(Exception):
     pass
+
+
+AUTO_RESCAN_INTERVAL_SECONDS = 30.0
 
 
 class MusicCache(dict):
@@ -30,6 +35,8 @@ class MusicCache(dict):
         self.tmp_folder = solve_filepath(config.get('bot', 'tmp_folder'))
         self.log = logging.getLogger("bot")
         self.dir_lock = threading.Lock()
+        self._auto_rescan_lock = threading.Lock()
+        self._last_auto_rescan: float | None = None
 
     def get_item_by_id(self, id: str) -> BaseItem | None:
         if id in self:
@@ -47,6 +54,13 @@ class MusicCache(dict):
     def get_item(self, **kwargs: Any) -> BaseItem:
         # kwargs should provide type and other parameters to build the item if not in the library.
         item_type = kwargs['type']
+        raw_url = kwargs.get('url')
+        legacy_id = None
+        if item_type in ('url', 'url_from_playlist', 'radio') and isinstance(raw_url, str):
+            legacy_id = legacy_url_id(raw_url)
+            canonical = canonicalize_url(raw_url)
+            if canonical is not None:
+                kwargs['url'] = canonical
 
         if 'id' in kwargs:
             id = kwargs['id']
@@ -65,11 +79,15 @@ class MusicCache(dict):
 
         if id in self:
             return self[id]
+        if legacy_id is not None and legacy_id != id and legacy_id in self:
+            return self[legacy_id]
 
         # if not cached, query the database
         item = self.fetch(id)
+        if item is None and legacy_id is not None and legacy_id != id:
+            item = self.fetch(legacy_id)
         if item is not None:
-            self[id] = item
+            self[item.id] = item
             self.log.debug(f"library: music found in database: {item.format_debug_string()}")
             return item
 
@@ -90,7 +108,9 @@ class MusicCache(dict):
                     self.settings_db,
                 )
             case 'radio':
-                self[id] = RadioItem(kwargs['url'], kwargs.get('name', ''))
+                self[id] = RadioItem(
+                    kwargs['url'], kwargs.get('name', ''), self.config, self.settings_db
+                )
             case _:
                 raise ValueError(f"Unknown item type: {item_type}")
 
@@ -110,8 +130,9 @@ class MusicCache(dict):
     def fetch(self, id: str) -> BaseItem | None:
         music_dict = self.music_db.query_music_by_id(id)
         if music_dict:
-            self[id] = self.dict_to_item(music_dict)
-            return self[id]
+            item = self.dict_to_item(music_dict)
+            self[item.id] = item
+            return item
         else:
             return None
 
@@ -124,7 +145,7 @@ class MusicCache(dict):
             case 'url_from_playlist':
                 return PlaylistURLItem.from_dict(d, self.tmp_folder, self.config, self.settings_db)
             case 'radio':
-                return RadioItem.from_dict(d)
+                return RadioItem.from_dict(d, self.config, self.settings_db)
             case _:
                 raise ValueError(f"Unknown item type: {d['type']}")
 
@@ -158,6 +179,25 @@ class MusicCache(dict):
     def free_all(self) -> None:
         self.log.debug("library: all cache freed")
         self.clear()
+
+    def refresh_dir_cache(self) -> bool:
+        """Run a user-triggered rescan at most once per interval.
+
+        Lookup misses and the web rescan button use this coalescing path;
+        startup and the explicit admin command call build_dir_cache() directly.
+        The timestamp is reserved before scanning so concurrent requests cannot
+        start a stack of full-library walks.
+        """
+        with self._auto_rescan_lock:
+            now = time.monotonic()
+            if (
+                self._last_auto_rescan is not None
+                and now - self._last_auto_rescan < AUTO_RESCAN_INTERVAL_SECONDS
+            ):
+                return False
+            self._last_auto_rescan = now
+        self.build_dir_cache()
+        return True
 
     def build_dir_cache(self) -> None:
         with self.dir_lock:

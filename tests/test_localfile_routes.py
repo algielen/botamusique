@@ -29,7 +29,8 @@ def local_web(tmp_path, monkeypatch):
     music_db.insert_music.side_effect = rows.append
     music_db.query_music.side_effect = lambda condition: rows.copy()
     bot = SimpleNamespace(music_folder=str(root), config=config, db=db, music_db=music_db,
-                          cache=MagicMock(), playlist=MagicMock())
+                          cache=MagicMock(), playlist=MagicMock(),
+                          is_admin=MagicMock(return_value=True))
     web_interface = interface.WebInterface(bot)  # ty: ignore[invalid-argument-type] -- SimpleNamespace test double for MumbleBot
     monkeypatch.setattr(FileItem, '_duration', lambda self: 10)
     app = Flask(__name__)
@@ -120,6 +121,17 @@ def test_invalid_bulk_delete_does_not_mutate_playlist_or_database(local_web, tmp
     bot.playlist.remove_by_id.assert_not_called()
     bot.cache.free_and_delete.assert_not_called()
     assert outside.read_bytes() == b'secret'
+
+
+def test_non_admin_cannot_delete_even_when_legacy_flag_is_enabled(local_web):
+    client, bot, _, _ = local_web
+    bot.is_admin.return_value = False
+    bot.music_db.query_music_count.return_value = 1
+    response = client.post('/library', data={'action': 'delete', 'type': 'file',
+                           'dir': '.', 'tags': '', 'keywords': ''})
+    assert response.status_code == 403
+    bot.playlist.remove_by_id.assert_not_called()
+    bot.cache.free_and_delete.assert_not_called()
 
 
 def test_existing_file_can_be_deleted_without_removing_its_folder(local_web):

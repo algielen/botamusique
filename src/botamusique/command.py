@@ -12,14 +12,22 @@ import regex
 from pyradios import RadioBrowser
 
 from botamusique import util
+from botamusique.accounts import (
+    ensure_account,
+    find_login_account,
+    revoke_account_tokens,
+)
 from botamusique.constants import commands
 from botamusique.constants import tr_cli as tr
 from botamusique.database import Condition, MusicDatabase, SettingsDatabase
+from botamusique.identity import normalize_certificate_hash
 from botamusique.localfiles import LocalFiles, UnsafePath, is_safe_dir
 from botamusique.media import playlist
 from botamusique.media.cache import CachedItemWrapper
 from botamusique.media.url_from_playlist import get_playlist_info
+from botamusique.mumble_html import escape_html, format_title_html
 from botamusique.mumbleBot import MumbleBot
+from botamusique.url_policy import URLPolicyError, canonicalize_url, check_url
 from pymumble_py3 import pymumble_constants
 
 log = logging.getLogger("bot")
@@ -48,6 +56,12 @@ def register_all_commands(bot: MumbleBot) -> None:
         commands("help", bot.config),
         cmd_help,
         no_partial_match=False,
+        access_outside_channel=True,
+    )
+    bot.register_command(
+        commands("identity", bot.config),
+        cmd_identity,
+        no_partial_match=True,
         access_outside_channel=True,
     )
     bot.register_command(
@@ -238,6 +252,65 @@ REGEX_MATCH_TIMEOUT = 5.0  # seconds; watchdog for user-supplied patterns
 song_shortlist = []
 
 
+def _command_url_allowed(bot: MumbleBot, url: str, text: Any) -> bool:
+    try:
+        check_url(url, bot.config, bot.db)
+    except URLPolicyError as error:
+        if error.reason == "banned":
+            bot.send_msg(tr("url_ban", url=escape(url)), text)
+        else:
+            bot.send_msg(tr("bad_url"), text)
+        return False
+    return True
+
+
+def _remove_url_variants(bot: MumbleBot, section: str, url: str) -> None:
+    canonical = canonicalize_url(url)
+    for row in bot.db.items(section):
+        if not isinstance(row, (list, tuple)) or not isinstance(row[0], str):
+            continue
+        stored = row[0]
+        if stored == url or (
+            canonical is not None and canonicalize_url(stored) == canonical
+        ):
+            bot.db.remove_option(section, stored)
+
+
+def _remove_url_items(bot: MumbleBot, url: str) -> None:
+    """Remove every cached/queued item whose URL canonicalizes to the ban."""
+    canonical = canonicalize_url(url)
+    ids = set()
+    try:
+        wrappers = list(bot.playlist)
+    except TypeError:
+        wrappers = []
+    for wrapper in wrappers:
+        try:
+            item = wrapper.item()
+            item_url = getattr(item, "url", "")
+            if isinstance(item_url, str) and (
+                item_url == url
+                or (canonical is not None and canonicalize_url(item_url) == canonical)
+            ):
+                ids.add(wrapper.id)
+        except Exception:
+            continue
+    try:
+        cached_items = list(bot.cache.values())
+    except (AttributeError, TypeError):
+        cached_items = []
+    for item in cached_items:
+        item_url = getattr(item, "url", "")
+        if isinstance(item_url, str) and (
+            item_url == url
+            or (canonical is not None and canonicalize_url(item_url) == canonical)
+        ):
+            ids.add(item.id)
+    for item_id in ids:
+        bot.playlist.remove_by_id(item_id)
+        bot.cache.free_and_delete(item_id)
+
+
 # ---------------- Commands ------------------
 
 
@@ -255,11 +328,17 @@ def cmd_user_ban(
     global log
 
     if parameter:
-        bot.db.set("user_ban", parameter, None)
-        bot.send_msg(tr("user_ban_success", user=escape(parameter)), text)
+        target = bot.identity_from_name(parameter)
+        if target is None or not target.key:
+            bot.send_msg(tr("bad_parameter", command=command), text)
+            return
+        bot.db.set("user_ban", target.key, None)
+        bot.send_msg(
+            tr("user_ban_success", user=escape(target.name or target.key)), text
+        )
     else:
         ban_list = "<ul>"
-        for i in bot.db.items("url_ban"):
+        for i in bot.db.items("user_ban"):
             ban_list += "<li>" + escape(i[0]) + "</li>"
         ban_list += "</ul>"
         bot.send_msg(tr("user_ban_list", list=ban_list), text)
@@ -270,9 +349,26 @@ def cmd_user_unban(
 ) -> None:
     global log
 
-    if parameter and bot.db.has_option("user_ban", parameter):
-        bot.db.remove_option("user_ban", parameter)
+    if not parameter:
+        bot.send_msg(tr("bad_parameter", command=command), text)
+        return
+    target = bot.identity_from_name(parameter)
+    keys = {target.key} if target is not None and target.key else set()
+    # Also remove a legacy row when the administrator uses its display name.
+    for row in bot.db.items("user_ban"):
+        if not isinstance(row, (list, tuple)) or not isinstance(row[0], str):
+            continue
+        entry = row[0]
+        if entry == parameter or (
+            target is not None and entry.casefold() == target.name.casefold()
+        ):
+            keys.add(entry)
+    for key in keys:
+        bot.db.remove_option("user_ban", key)
+    if keys:
         bot.send_msg(tr("user_unban_success", user=escape(parameter)), text)
+    else:
+        bot.send_msg(tr("bad_parameter", command=command), text)
 
 
 def cmd_url_ban(
@@ -281,28 +377,22 @@ def cmd_url_ban(
     global log
 
     url = util.get_url_from_input(parameter)
-    if url:
-        _id = bot.cache.get_item(type="url", url=url).id
-        bot.cache.free_and_delete(_id)
-        bot.playlist.remove_by_id(_id)
-    else:
+    if not url:
         current = bot.playlist.current_item()
-        if current is not None and current.type == "url":
+        if current is not None:
             item = current.item()
-            url = item.url
-            bot.cache.free_and_delete(item.id)
-            bot.playlist.remove_by_id(item.id)
-        else:
-            bot.send_msg(tr("bad_parameter", command=command), text)
-            return
+            candidate = getattr(item, "url", "")
+            if isinstance(candidate, str) and candidate:
+                url = candidate
+    if not url:
+        bot.send_msg(tr("bad_parameter", command=command), text)
+        return
 
-    # Remove from the whitelist first
-    if bot.db.has_option("url_whitelist", url):
-        bot.db.remove_option("url_whitelist", url)
-        bot.send_msg(tr("url_unwhitelist_success", url=escape(url)), text)
-
-    if not bot.db.has_option("url_ban", url):
-        bot.db.set("url_ban", url, None)
+    url = canonicalize_url(url) or url
+    _remove_url_items(bot, url)
+    _remove_url_variants(bot, "url_whitelist", url)
+    _remove_url_variants(bot, "url_ban", url)
+    bot.db.set("url_ban", url, None)
     bot.send_msg(tr("url_ban_success", url=escape(url)), text)
 
 
@@ -322,7 +412,7 @@ def cmd_url_unban(
 ) -> None:
     url = util.get_url_from_input(parameter)
     if url:
-        bot.db.remove_option("url_ban", url)
+        _remove_url_variants(bot, "url_ban", url)
         bot.send_msg(tr("url_unban_success", url=escape(url)), text)
     else:
         bot.send_msg(tr("bad_parameter", command=command), text)
@@ -333,14 +423,10 @@ def cmd_url_whitelist(
 ) -> None:
     url = util.get_url_from_input(parameter)
     if url:
-        # Unban first
-        if bot.db.has_option("url_ban", url):
-            bot.db.remove_option("url_ban", url)
-            bot.send_msg(tr("url_unban_success"), text)
-
-        # Then add to whitelist
-        if not bot.db.has_option("url_whitelist", url):
-            bot.db.set("url_whitelist", url, None)
+        _remove_url_variants(bot, "url_ban", url)
+        _remove_url_variants(bot, "url_whitelist", url)
+        url = canonicalize_url(url) or url
+        bot.db.set("url_whitelist", url, None)
         bot.send_msg(tr("url_whitelist_success", url=escape(url)), text)
     else:
         bot.send_msg(tr("bad_parameter", command=command), text)
@@ -362,7 +448,7 @@ def cmd_url_unwhitelist(
 ) -> None:
     url = util.get_url_from_input(parameter)
     if url:
-        bot.db.remove_option("url_whitelist", url)
+        _remove_url_variants(bot, "url_whitelist", url)
         bot.send_msg(tr("url_unwhitelist_success"), text)
     else:
         bot.send_msg(tr("bad_parameter", command=command), text)
@@ -502,7 +588,7 @@ def cmd_play_file(
     if do_not_refresh_cache:
         bot.send_msg(tr("no_file"), text)
     else:
-        bot.cache.build_dir_cache()
+        bot.cache.refresh_dir_cache()
         cmd_play_file(bot, user, text, command, parameter, do_not_refresh_cache=True)
 
 
@@ -558,7 +644,7 @@ def cmd_play_file_match(
                 if do_not_refresh_cache:
                     bot.send_msg(tr("no_file"), text)
                 else:
-                    bot.cache.build_dir_cache()
+                    bot.cache.refresh_dir_cache()
                     cmd_play_file_match(
                         bot, user, text, command, parameter, do_not_refresh_cache=True
                     )
@@ -579,6 +665,8 @@ def cmd_play_url(
 
     url = util.get_url_from_input(parameter)
     if url:
+        if not _command_url_allowed(bot, url, text):
+            return
         music_wrapper = bot.cache.get_cached_wrapper_from_scrap(
             type="url", url=url, user=user
         )
@@ -605,8 +693,12 @@ def cmd_play_playlist(
 
     url = util.get_url_from_input(parameter)
     if url:
+        if not _command_url_allowed(bot, url, text):
+            return
         log.debug(f"cmd: fetching media info from playlist url {url}")
-        items = get_playlist_info(url, bot.config, start_index=offset, user=user)
+        items = get_playlist_info(
+            url, bot.config, start_index=offset, user=user, settings_db=bot.db
+        )
         if items:
             wrappers = [bot.cache.get_cached_wrapper_from_scrap(**item) for item in items]
             bot.playlist.extend(wrappers)
@@ -638,6 +730,8 @@ def cmd_play_radio(
             parameter = parameter.split()[0]
         url = util.get_url_from_input(parameter)
         if url:
+            if not _command_url_allowed(bot, url, text):
+                return
             music_wrapper = bot.cache.get_cached_wrapper_from_scrap(
                 type="radio", url=url, user=user
             )
@@ -739,11 +833,17 @@ def cmd_rb_play(
 
         msg += (
             "<table><tr><th>ID</th><th>Station Name</th><th>Genre</th><th>Codec/Bitrate</th><th>Country</th><th>Homepage</th></tr>"
-            + f"<tr><td>{parameter}</td><td>{stationname}</td><td>{genre}</td><td>{codec}/{bitrate}</td><td>{country}</td><td>{homepage}</td></tr></table>"
+            + f"<tr><td>{escape_html(parameter)}</td><td>{escape_html(stationname)}</td><td>{escape_html(genre)}</td><td>{escape_html(codec)}/{escape_html(bitrate)}</td><td>{escape_html(country)}</td><td>{escape_html(homepage)}</td></tr></table>"
         )
         log.debug(f"cmd: Added station to playlist {stationname}")
         bot.send_msg(msg, text)
         if url != "-1":
+            url = util.get_url_from_input(url)
+            if not url:
+                bot.send_msg(tr("bad_url"), text)
+                return
+            if not _command_url_allowed(bot, url, text):
+                return
             log.info("cmd: Found url: " + url)
             music_wrapper = bot.cache.get_cached_wrapper_from_scrap(
                 type="radio", url=url, name=stationname, user=user
@@ -845,7 +945,7 @@ def cmd_help(
 ) -> None:
     global log
     bot.send_msg(tr("help"), text)
-    if bot.is_admin(user):
+    if bot.is_admin(user, text):
         bot.send_msg(tr("admin_help"), text)
 
 
@@ -1332,11 +1432,15 @@ def cmd_queue(
         for i, music in enumerate(bot.playlist):
             tags = ""
             if len(music.item().tags) > 0:
-                tags = "<sup>{}</sup>".format(", ".join(music.item().tags))
+                tags = "<sup>{}</sup>".format(
+                    ", ".join(escape_html(tag) for tag in music.item().tags)
+                )
+            title = format_title_html(music.item())
+            display_type = escape_html(music.display_type())
             if i == bot.playlist.current_index:
-                newline = f"<b style='color:orange'>{i + 1} ({music.display_type()}) {music.format_title()} </b> {tags}"
+                newline = f"<b style='color:orange'>{i + 1} ({display_type}) {title} </b> {tags}"
             else:
-                newline = f"<b>{i + 1}</b> ({music.display_type()}) {music.format_title()} {tags}"
+                newline = f"<b>{i + 1}</b> ({display_type}) {title} {tags}"
 
             msgs.append(newline)
 
@@ -1358,13 +1462,28 @@ def cmd_repeat(
     global log
 
     repeat = 1
-    if parameter and parameter.isdigit():
+    if parameter:
+        # Bound the string before int() as well as the resulting allocation.
+        if not parameter.isdigit() or len(parameter) > 3:
+            bot.send_msg(tr("bad_parameter", command=command), text)
+            return
         repeat = int(parameter)
+        if repeat < 1 or repeat > 100:
+            bot.send_msg(tr("bad_parameter", command=command), text)
+            return
 
     if music := bot.playlist.current_item():
-        for _ in range(repeat):
-            bot.playlist.insert(bot.playlist.current_index + 1, music)
-            log.info("bot: add to playlist: " + music.format_debug_string())
+        limit = playlist.max_playlist_items(bot.config)
+        if len(bot.playlist) + repeat > limit:
+            bot.send_msg(tr("playlist_full", max=limit), text)
+            return
+        try:
+            for _ in range(repeat):
+                bot.playlist.insert(bot.playlist.current_index + 1, music)
+                log.info("bot: add to playlist: " + music.format_debug_string())
+        except playlist.PlaylistFullError as error:
+            bot.send_msg(tr("playlist_full", max=error.limit), text)
+            return
 
         bot.send_channel_msg(
             tr("repeat", song=music.format_song_string(), n=str(repeat))
@@ -1741,7 +1860,9 @@ def cmd_delete_from_library(
 ) -> None:
     global song_shortlist, log
 
-    if not bot.config.getboolean("bot", "delete_allowed"):
+    # Deletion is destructive and is intentionally admin-only.  The legacy
+    # delete_allowed flag must not turn a display-name login into permission.
+    if not bot.is_admin(user, text):
         bot.mumble.users[text.actor].send_text_message(tr("not_admin"))
         return
 
@@ -1812,7 +1933,7 @@ def cmd_drop_database(
 ) -> None:
     global log
 
-    if bot.is_admin(user):
+    if bot.is_admin(user, text):
         bot.db.drop_table()
         bot.db = SettingsDatabase(bot.settings_db_path)
         bot.music_db.drop_table()
@@ -1827,7 +1948,7 @@ def cmd_refresh_cache(
     bot: MumbleBot, user: str, text: Any, command: str, parameter: str
 ) -> None:
     global log
-    if bot.is_admin(user):
+    if bot.is_admin(user, text):
         bot.cache.build_dir_cache()
         log.info("command: Local file cache refreshed.")
         bot.send_msg(tr("cache_refreshed"), text)
@@ -1835,48 +1956,48 @@ def cmd_refresh_cache(
         bot.mumble.users[text.actor].send_text_message(tr("not_admin"))
 
 
+def _registered_requester(bot: MumbleBot, text: Any):
+    """Return a registered requester, or None after rejecting the request."""
+    identity = bot.identity_from_text(text)
+    if not identity.registered or not identity.key:
+        bot.send_msg(tr("web_access_needs_registration"), text)
+        return None
+    return identity
+
+
 def cmd_web_access(
     bot: MumbleBot, user: str, text: Any, command: str, parameter: str
 ) -> None:
     auth_method = bot.config.get("webinterface", "auth_method")
+    access_address = bot.config.get("webinterface", "access_address")
 
     if auth_method == "token":
-        # Only hand out an access token to users with a registered account on
-        # the Mumble server. Unregistered guests can pick any name, so issuing
-        # them a token would let anyone who can join the server gain web access.
-        if bot.config.getboolean(
-            "webinterface", "web_access_requires_registration", fallback=True
-        ):
-            requester = (
-                bot.mumble.users.get(text.actor, None)
-            )
-            if requester is None or requester.get_property("user_id") is None:
-                bot.send_msg(tr("web_access_needs_registration"), text)
-                return
-
-        user_info = bot.db.get("user", user, fallback="{}")
-        user_dict = json.loads(user_info)
-        if "token" in user_dict:
-            # Stored value is the hash; this revokes the user's previous token.
-            bot.db.remove_option("web_token", user_dict["token"])
+        # Registration is mandatory for token issuance, even if an old config
+        # file explicitly disabled the legacy registration option.
+        identity = _registered_requester(bot, text)
+        if identity is None:
+            return
+        try:
+            account_key, user_dict = ensure_account(bot.db, identity)
+        except ValueError:
+            bot.send_msg(tr("bad_parameter", command=command), text)
+            return
+        revoke_account_tokens(bot.db, account_key)
 
         token = secrets.token_urlsafe(16)
         token_hash = util.hash_token(token)
-        # Only the hash is persisted; the plaintext token lives only in the URL
-        # we hand back to the user below.
+        # Only the hash is persisted.  The plaintext token is sent in a private
+        # Mumble message, never embedded in a URL, history entry, or referrer.
         user_dict["token"] = token_hash
         user_dict["token_created"] = str(datetime.datetime.now())
         user_dict["last_ip"] = ""
-        bot.db.set("web_token", token_hash, user)
-        bot.db.set("user", user, json.dumps(user_dict))
+        bot.db.set("web_token", token_hash, account_key)
+        bot.db.set("user", account_key, json.dumps(user_dict))
+        bot.send_msg(tr("web_access_token", token=escape(token)), text)
 
-        access_address = (
-            bot.config.get("webinterface", "access_address") + "/?token=" + token
-        )
-    else:
-        access_address = bot.config.get("webinterface", "access_address")
-
-    bot.send_msg(tr("webpage_address", address=access_address), text)
+    # The address never contains credentials.  Users submit the token through
+    # the POST form (or use an Authorization: Bearer header for API clients).
+    bot.send_msg(tr("webpage_address", address=escape(access_address, quote=True)), text)
 
 
 def cmd_user_password(
@@ -1886,11 +2007,18 @@ def cmd_user_password(
         bot.send_msg(tr("bad_parameter", command=command), text)
         return
 
-    user_info = bot.db.get("user", user, fallback="{}")
-    user_dict = json.loads(user_info)
+    identity = _registered_requester(bot, text)
+    if identity is None:
+        return
+    try:
+        account_key, user_dict = ensure_account(bot.db, identity)
+    except ValueError:
+        bot.send_msg(tr("bad_parameter", command=command), text)
+        return
+    # Changing the password also revokes tokens and sessions minted from them.
+    revoke_account_tokens(bot.db, account_key)
     user_dict["password"], user_dict["salt"] = util.get_salted_password_hash(parameter)
-
-    bot.db.set("user", user, json.dumps(user_dict))
+    bot.db.set("user", account_key, json.dumps(user_dict))
 
     bot.send_msg(tr("user_password_set"), text)
 
@@ -1906,8 +2034,10 @@ def cmd_web_user_add(
 
     if auth_method == "password":
         web_users = json.loads(bot.db.get("privilege", "web_access", fallback="[]"))
-        if parameter not in web_users:
-            web_users.append(parameter)
+        account_key, _ = find_login_account(bot.db, parameter)
+        account = account_key or parameter
+        if account not in web_users:
+            web_users.append(account)
         bot.db.set("privilege", "web_access", json.dumps(web_users))
         bot.send_msg(tr("web_user_list", users=", ".join(web_users)), text)
     else:
@@ -1925,8 +2055,9 @@ def cmd_web_user_remove(
 
     if auth_method == "password":
         web_users = json.loads(bot.db.get("privilege", "web_access", fallback="[]"))
-        if parameter in web_users:
-            web_users.remove(parameter)
+        account_key, _ = find_login_account(bot.db, parameter)
+        accounts = {parameter, account_key} if account_key else {parameter}
+        web_users = [user for user in web_users if user not in accounts]
         bot.db.set("privilege", "web_access", json.dumps(web_users))
         bot.send_msg(tr("web_user_list", users=", ".join(web_users)), text)
     else:
@@ -1943,6 +2074,44 @@ def cmd_web_user_list(
         bot.send_msg(tr("web_user_list", users=", ".join(web_users)), text)
     else:
         bot.send_msg(tr("command_disabled", command=command), text)
+
+
+def cmd_identity(
+    bot: MumbleBot, user: str, text: Any, command: str, parameter: str
+) -> None:
+    """Send the requesting user their own stable Mumble identity privately."""
+    if parameter:
+        bot.send_msg(tr("bad_parameter", command=escape_html(command)), text)
+        return
+
+    identity = bot.identity_from_text(text)
+    certificate_hash = normalize_certificate_hash(identity.certificate_hash)
+    if identity.registered:
+        account_type = tr("identity_type_registered")
+    elif certificate_hash:
+        account_type = tr("identity_type_certificate")
+    else:
+        account_type = tr("identity_type_guest")
+
+    stable_id = identity.key or tr("identity_unavailable")
+    user_id = (
+        str(identity.user_id)
+        if identity.user_id is not None
+        else tr("identity_not_provided")
+    )
+    message = tr(
+        "identity_response",
+        name=escape_html(identity.name or user or tr("identity_unknown")),
+        stable_id=escape_html(stable_id),
+        registered=tr("identity_yes") if identity.registered else tr("identity_no"),
+        user_id=escape_html(user_id),
+        certificate_hash=escape_html(certificate_hash or tr("identity_not_provided")),
+        account_type=account_type,
+        admin=tr("identity_yes") if bot.is_admin(user, identity) else tr("identity_no"),
+    )
+    if not identity.key:
+        message += "<br />" + tr("identity_guest_help")
+    bot.send_msg(message, text)
 
 
 def cmd_version(

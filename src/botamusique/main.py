@@ -105,7 +105,7 @@ def main() -> None:
     print(f"Port:             {args.port}")
     print(f"User:             {args.user}")
     print(f"Password:         {'***' if args.password else None}")
-    print(f"Tokens:           {args.tokens}")
+    print(f"Tokens:           {'***' if args.tokens else None}")
     print(f"Channel:          {args.channel}")
     print(f"Certificate:      {args.certificate}")
     print(f"Bandwidth:        {args.bandwidth}")
@@ -281,6 +281,7 @@ def start_web_interface(addr: str, port: int, bot: MumbleBot) -> None:
         if isinstance(existing, logging.StreamHandler):
             werkzeug_logger.removeHandler(existing)
             existing.close()
+    handler.addFilter(util.WebAccessRedactionFilter())
     werkzeug_logger.addHandler(handler)
 
     level_name = bot.config.get('debug', 'web_access_log_level').upper()

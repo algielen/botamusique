@@ -1,4 +1,3 @@
-import hashlib
 import logging
 import threading
 from configparser import ConfigParser
@@ -11,11 +10,30 @@ from botamusique.constants import tr_cli as tr
 from botamusique.database import SettingsDatabase
 from botamusique.media.item import BaseItem
 from botamusique.media.url import URLItem
+from botamusique.url_policy import (
+    URLPolicyError,
+    canonicalize_url,
+    check_url,
+    generate_url_id,
+)
 
 log = logging.getLogger("bot")
 
 
-def get_playlist_info(url: str, config: ConfigParser, start_index: int = 0, user: str = "") -> list[dict[str, Any]] | None:
+def get_playlist_info(
+    url: str,
+    config: ConfigParser,
+    start_index: int = 0,
+    user: str = "",
+    settings_db: SettingsDatabase | None = None,
+) -> list[dict[str, Any]] | None:
+    try:
+        check_url(url, config, settings_db)
+    except URLPolicyError as error:
+        log.warning("playlist: rejecting URL %s: %s", url, error.reason)
+        return None
+    url = canonicalize_url(url) or url
+
     ydl_opts = {
         'extract_flat': 'in_playlist',
         'verbose': config.getboolean('debug', 'youtube_dl')
@@ -45,7 +63,12 @@ def get_playlist_info(url: str, config: ConfigParser, start_index: int = 0, user
                     # Add youtube url if the url in the json isn't a full url
                     item_url = info['entries'][j]['url'] if info['entries'][j]['url'][0:4] == 'http' \
                         else "https://www.youtube.com/watch?v=" + info['entries'][j]['url']
-                    print(info['entries'][j])
+                    try:
+                        check_url(item_url, config, settings_db)
+                    except URLPolicyError:
+                        log.warning("playlist: skipping disallowed entry URL %s", item_url)
+                        continue
+                    item_url = canonicalize_url(item_url) or item_url
 
                     music = {
                         "type": "url_from_playlist",
@@ -69,7 +92,7 @@ class PlaylistURLItem(URLItem):
     def __init__(self, url: str, title: str, playlist_url: str, playlist_title: str, temp_folder: str, config: ConfigParser, settings_db: SettingsDatabase):
         super().__init__(url, temp_folder, config, settings_db)
         self.title = title
-        self.playlist_url = playlist_url
+        self.playlist_url = canonicalize_url(playlist_url) or playlist_url
         self.playlist_title = playlist_title
         self.type = "url_from_playlist"
 
@@ -83,7 +106,7 @@ class PlaylistURLItem(URLItem):
         instance.temp_folder = tmp_folder
         instance.config = config
         instance.settings_db = settings_db
-        instance.url = d['url']
+        instance.url = canonicalize_url(d['url']) or d['url']
         instance.thumbnail = d['thumbnail']
         instance.downloading = False
         instance.is_live = d.get('is_live', False)
@@ -93,13 +116,13 @@ class PlaylistURLItem(URLItem):
         instance.stream_headers = {}
         # PlaylistURLItem fields
         instance.type = "url_from_playlist"
-        instance.playlist_url = d['playlist_url']
+        instance.playlist_url = canonicalize_url(d['playlist_url']) or d['playlist_url']
         instance.playlist_title = d['playlist_title']
         return instance
 
     @staticmethod
     def generate_id(url: str) -> str:
-        return hashlib.md5(url.encode()).hexdigest()
+        return generate_url_id(url)
 
     def to_dict(self) -> dict[str, Any]:
         tmp_dict = super().to_dict()

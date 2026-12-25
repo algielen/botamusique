@@ -41,12 +41,18 @@ from botamusique.localfiles import (
 )
 from botamusique.media.file import FileItem
 from botamusique.media.item import BaseItem
-from botamusique.media.playlist import get_playlist
+from botamusique.media.playlist import PlaylistFullError, get_playlist
 from botamusique.media.radio import RadioItem
 from botamusique.media.url import URLItem
 from botamusique.media.url_from_playlist import PlaylistURLItem
 from botamusique.mumbleBot import MumbleBot
-from botamusique.web_auth import WebAuthenticator, current_user
+from botamusique.url_policy import URLPolicyError, check_url
+from botamusique.web_auth import (
+    WebAuthenticator,
+    current_identity,
+    current_user,
+    redact_sensitive_data,
+)
 
 
 class _UploadTooLarge(Exception):
@@ -178,6 +184,17 @@ class WebInterface:
             template_folder=root_dir.joinpath("web", "templates"),
             static_folder=root_dir.joinpath("static"),
         )
+        access_address = self.bot.config.get(
+            "webinterface", "access_address", fallback=""
+        )
+        self.app.config.update(
+            SESSION_COOKIE_HTTPONLY=True,
+            SESSION_COOKIE_SAMESITE="Lax",
+            # Secure is enabled for HTTPS deployments, including HTTPS
+            # terminated at a trusted reverse proxy.
+            SESSION_COOKIE_SECURE=access_address.lower().startswith("https://"),
+        )
+        self.app.register_error_handler(PlaylistFullError, self._playlist_full)
         # Translations may contain intentional markup (e.g. <br />); like the
         # templates themselves, the shipped lang files are trusted input.
         # Annotated as dict[str, Any]: ty infers jinja_env.globals' value type
@@ -232,6 +249,15 @@ class WebInterface:
             self.app.wsgi_app = ReverseProxied(
                 self.app.wsgi_app, trusted.split(",")
             )
+
+    def _playlist_full(self, error: PlaylistFullError) -> tuple[Response, int]:
+        return jsonify({"error": tr_web("playlist_full", max=error.limit)}), 403
+
+    def _validate_remote_url(self, url: str) -> None:
+        try:
+            check_url(url, self.bot.config, self.bot.db)
+        except URLPolicyError as error:
+            abort(403 if error.reason == "banned" else 400)
 
     def run(self, port: int, host: str) -> None:
         self.app.run(port=port, host=host)
@@ -410,7 +436,7 @@ class WebInterface:
         )
         if payload:
             log.debug(
-                f"web: Post request from {request.remote_addr} (user: {current_user()}): {payload!s}"
+                f"web: Post request from {request.remote_addr} (user: {current_user()}): {redact_sensitive_data(payload)!s}"
             )
 
             if "add_item_at_once" in payload:
@@ -465,6 +491,7 @@ class WebInterface:
                 url = util.get_url_from_input(str(payload["add_url"]))
                 if not url:
                     abort(400)
+                self._validate_remote_url(url)
                 music_wrapper = self.bot.cache.get_cached_wrapper_from_scrap(
                     type="url", url=url, user=current_user()
                 )
@@ -479,6 +506,7 @@ class WebInterface:
                 url = util.get_url_from_input(str(payload["add_radio"]))
                 if not url:
                     abort(400)
+                self._validate_remote_url(url)
                 music_wrapper = self.bot.cache.get_cached_wrapper_from_scrap(
                     type="radio", url=url, user=current_user()
                 )
@@ -537,7 +565,7 @@ class WebInterface:
 
             elif "delete_item_from_library" in payload:
                 _id = payload["delete_item_from_library"]
-                if not self.bot.config.getboolean("bot", "delete_allowed"):
+                if not self.bot.is_admin(current_user(), current_identity()):
                     abort(403)
                 item = self.bot.cache.get_item_by_id(_id)
                 if item is None:
@@ -614,7 +642,7 @@ class WebInterface:
                     self.bot.db.set("playlist", "playback_mode", "autoplay")
                     log.info("web: playback mode changed to autoplay.")
                 if action == "rescan":
-                    self.bot.cache.build_dir_cache()
+                    self.bot.cache.refresh_dir_cache()
                     self.bot.music_db.manage_special_tags()
                     log.info("web: Local file cache refreshed.")
                 elif action == "stop":
@@ -743,9 +771,10 @@ class WebInterface:
                 "upload_enabled": self.bot.config.getboolean(
                     "webinterface", "upload_enabled"
                 )
-                or self.bot.is_admin(current_user()),
-                "delete_allowed": self.bot.config.getboolean("bot", "delete_allowed")
-                or self.bot.is_admin(current_user()),
+                or self.bot.is_admin(current_user(), current_identity()),
+                "delete_allowed": self.bot.is_admin(
+                    current_user(), current_identity()
+                ),
                 "tags": tags,
                 "max_upload_file_size": max_upload_file_size,
             }
@@ -757,7 +786,7 @@ class WebInterface:
         payload = cast(dict[str, Any], request.form if request.form else request.json)
         if payload:
             log.debug(
-                f"web: Post request from {request.remote_addr} (user: {current_user()}): {payload!s}"
+                f"web: Post request from {request.remote_addr} (user: {current_user()}): {redact_sensitive_data(payload)!s}"
             )
 
             if payload.get("action") not in ["add", "query", "delete"]:
@@ -794,7 +823,7 @@ class WebInterface:
 
                     return redirect("./", code=302)
                 elif payload["action"] == "delete":
-                    if self.bot.config.getboolean("bot", "delete_allowed"):
+                    if self.bot.is_admin(current_user(), current_identity()):
                         items = self.bot.cache.dicts_to_items(
                             self.bot.music_db.query_music(condition)
                         )

@@ -4,6 +4,14 @@ All notable changes to this fork of [azlux/botamusique](https://github.com/azlux
 The fork point is upstream commit `2760a14` (2024-05-14); the first fork release is 8.0.0.
 Versions correspond to the git tags; the current version is aligned with `version` in `pyproject.toml`.
 
+## [v8.14.0] - 2026-12-25
+
+- **Identity command:** new `!me` and `!id` aliases privately return the requesting user's stable Mumble identity, registration details, certificate hash, account type, and effective admin status. The admin configuration example explains how to obtain the stable ID.
+- **Stable identities:** administrator, ban, and web-account ownership checks now use registered Mumble user IDs or certificate hashes instead of display names. Legacy name migration fails closed unless ownership is explicitly established, and library deletion is admin-only.
+- **Web and output hardening:** web tokens are accepted only through POST/Bearer authentication, CSRF and cookie protections are enforced, credentials are redacted from logs, and untrusted Mumble HTML values are escaped.
+- **Input and resource hardening:** URL bans are canonicalized and checked across playback and redirects; private-network filtering remains opt-in. Radio, artwork, playlist, callback, rescan, and Mumble protocol processing now have explicit bounds and malformed-data containment.
+- **Container hardening:** Docker builds copy explicit inputs and exclude environment files, keys, certificates, and local databases from the build context.
+
 ## [v8.13.0] - 2026-12-24
 
 - **Live broadcasts:** YouTube and Twitch live streams are detected automatically (via yt-dlp's `live_status`) and played as a continuous direct stream with auto-reconnect at the live edge, a `[LIVE]` badge in chat messages, and notifications for upcoming/ended broadcasts. Live broadcasts are never written to the cache.

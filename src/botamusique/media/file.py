@@ -11,6 +11,7 @@ from PIL import Image
 
 from botamusique import util
 from botamusique.constants import tr_cli as tr
+from botamusique.image_policy import ArtworkRejected, decode_base64_limited, open_image
 from botamusique.localfiles import LocalFiles, UnsafePath, subprocess_input
 from botamusique.media.item import BaseItem, ValidationFailedError
 
@@ -84,7 +85,7 @@ class FileItem(BaseItem):
         except (OSError, UnsafePath) as e:
             self.log.info(
                 f"file: music file missed for {self.format_debug_string()}")
-            raise ValidationFailedError(tr('file_missed', file=self.path)) from e
+            raise ValidationFailedError(tr('file_missed', file=escape(self.path))) from e
 
         if self.duration == 0:
             self.duration = self._duration()
@@ -104,14 +105,12 @@ class FileItem(BaseItem):
 
             if os.path.isfile(path_thumbnail) and not os.path.islink(path_thumbnail):
                 with LocalFiles(self.music_folder).open(os.path.relpath(path_thumbnail, self.music_folder).replace(os.sep, '/')) as image_source:
-                    im = Image.open(image_source)
-                    im.load()
+                    im = open_image(image_source)
             else:
                 path_thumbnail = os.path.join(path, "cover.jpg")
                 if os.path.isfile(path_thumbnail) and not os.path.islink(path_thumbnail):
                     with LocalFiles(self.music_folder).open(os.path.relpath(path_thumbnail, self.music_folder).replace(os.sep, '/')) as image_source:
-                        im = Image.open(image_source)
-                        im.load()
+                        im = open_image(image_source)
 
             if ext == ".mp3":
                 with LocalFiles(self.music_folder).open(self.path) as source:
@@ -122,7 +121,7 @@ class FileItem(BaseItem):
                     self.artist = tags['TPE1'].text[0]
 
                 if im is None and "APIC:" in tags:
-                    im = Image.open(BytesIO(tags["APIC:"].data))
+                    im = open_image(tags["APIC:"].data)
 
             elif ext == ".m4a" or ext == ".m4b" or ext == ".mp4" or ext == ".m4p":
                 with LocalFiles(self.music_folder).open(self.path) as source:
@@ -133,7 +132,7 @@ class FileItem(BaseItem):
                     self.artist = tags['©ART'][0]
 
                 if im is None and "covr" in tags:
-                    im = Image.open(BytesIO(tags["covr"][0]))
+                    im = open_image(tags["covr"][0])
 
             elif ext == ".opus":
                 with LocalFiles(self.music_folder).open(self.path) as source:
@@ -145,8 +144,9 @@ class FileItem(BaseItem):
 
                 if im is None and 'metadata_block_picture' in tags:
                     pic_as_base64 = tags['metadata_block_picture'][0]
-                    as_flac_picture = mutagen.flac.Picture(base64.b64decode(pic_as_base64))
-                    im = Image.open(BytesIO(as_flac_picture.data))
+                    picture_data = decode_base64_limited(pic_as_base64)
+                    as_flac_picture = mutagen.flac.Picture(picture_data)
+                    im = open_image(as_flac_picture.data)
 
             elif ext == ".flac":
                 with LocalFiles(self.music_folder).open(self.path) as source:
@@ -159,11 +159,15 @@ class FileItem(BaseItem):
                 if im is None:
                     for flac_picture in tags.pictures:
                         if flac_picture.type == 3:
-                            im = Image.open(BytesIO(flac_picture.data))
+                            im = open_image(flac_picture.data)
 
             if im:
                 self.thumbnail = self._prepare_thumbnail(im)
+                im.close()
+        except ArtworkRejected as error:
+            self.log.warning("file: artwork rejected: %s", error)
         except Exception:
+            # Missing or malformed optional metadata must not prevent playback.
             pass
 
         if not self.title:

@@ -26,6 +26,7 @@ import audioop
 from botamusique import util
 from botamusique.constants import tr_cli as tr
 from botamusique.database import MusicDatabase, SettingsDatabase
+from botamusique.identity import UserIdentity
 from botamusique.localfiles import (
     LocalFiles,
     UnsafePath,
@@ -34,8 +35,9 @@ from botamusique.localfiles import (
 )
 from botamusique.media.cache import CachedItemWrapper, ItemNotCachedError, MusicCache
 from botamusique.media.item import PreparationFailedError, ValidationFailedError
-from botamusique.media.playlist import BasePlaylist
+from botamusique.media.playlist import BasePlaylist, PlaylistFullError
 from botamusique.media.url import URLItem
+from botamusique.url_policy import URLPolicyError, check_url
 from pymumble_py3.mumble import Mumble
 from pymumble_py3.pymumble_constants import (
     MUMBLE_PERM_ENTER,
@@ -489,10 +491,12 @@ class MumbleBot:
             # It doesn't have a valid "actor". Simply ignore it here.
             return
 
-        user = self.mumble.users[text.actor]["name"]
-
+        identity = self.identity_from_text(text)
+        # Keep the historical display-name behavior for chat/playlist metadata,
+        # but never use this transformed name for authorization.
+        user = identity.name
         if self.config.getboolean("commands", "split_username_at_space"):
-            user = user.split()[0]
+            user = user.split()[0] if user.split() else user
 
         command_symbols = self.config.get("commands", "command_symbol")
         if match := re.match(
@@ -505,29 +509,37 @@ class MumbleBot:
             if not command:
                 return
 
-            self.log.info(
-                f'bot: received command "{command}" with arguments "{argument}" from {user}'
-            )
+            # Arguments can contain passwords, channel tokens, and private URLs.
+            # Keep them out of INFO logs; command handlers log non-sensitive
+            # operational details themselves where needed.
+            self.log.info(f'bot: received command "{command}" from {user}')
 
             # Anti stupid guy function
             if (
-                not self.is_admin(user)
+                not self.is_admin(user, identity)
                 and not self.config.getboolean("bot", "allow_private_message")
                 and text.session
             ):
                 self.mumble.users[text.actor].send_text_message(tr("pm_not_allowed"))
                 return
 
-            for i in self.db.items("user_ban"):
-                if user.lower() == i[0]:
-                    self.mumble.users[text.actor].send_text_message(tr("user_ban"))
-                    return
+            if self.is_user_banned(identity):
+                self.mumble.users[text.actor].send_text_message(tr("user_ban"))
+                return
 
-            if not self.is_admin(user) and argument:
+            if argument:
                 input_url = util.get_url_from_input(argument)
-                if input_url and self.db.has_option("url_ban", input_url):
-                    self.mumble.users[text.actor].send_text_message(tr("url_ban"))
-                    return
+                if input_url:
+                    try:
+                        check_url(input_url, self.config, getattr(self, "db", None))
+                    except URLPolicyError as error:
+                        message = (
+                            tr("url_ban", url=escape(input_url))
+                            if error.reason == "banned"
+                            else tr("bad_url")
+                        )
+                        self.mumble.users[text.actor].send_text_message(message)
+                        return
 
             command_exc = ""
             try:
@@ -561,13 +573,13 @@ class MumbleBot:
                         )
                         return
 
-                if self.cmd_handle[command_exc]["admin"] and not self.is_admin(user):
+                if self.cmd_handle[command_exc]["admin"] and not self.is_admin(user, identity):
                     self.mumble.users[text.actor].send_text_message(tr("not_admin"))
                     return
 
                 if (
                     not self.cmd_handle[command_exc]["access_outside_channel"]
-                    and not self.is_admin(user)
+                    and not self.is_admin(user, identity)
                     and not self.config.getboolean("bot", "allow_other_channel_message")
                     and self.mumble.users[text.actor]["channel_id"]
                     != self.myself["channel_id"]
@@ -580,6 +592,8 @@ class MumbleBot:
                 self.cmd_handle[command_exc]["handle"](
                     self, user, text, command_exc, argument
                 )
+            except PlaylistFullError as error:
+                self.send_msg(tr("playlist_full", max=error.limit), text)
             except Exception:
                 error_traceback = traceback.format_exc()
                 error = error_traceback.rstrip().split("\n")[-1]
@@ -605,9 +619,112 @@ class MumbleBot:
         own_channel = self.mumble.channels[self.myself["channel_id"]]
         own_channel.send_text_message(msg)
 
-    def is_admin(self, user: str) -> bool:
-        list_admin = self.config.get("bot", "admin").rstrip().split(";")
-        return user in list_admin
+    def identity_from_text(self, text: Any) -> UserIdentity:
+        """Return the stable identity of the actor of a Mumble message."""
+        actor = getattr(text, "actor", None)
+        users = getattr(self.mumble, "users", {})
+        user = None
+        with contextlib.suppress(AttributeError, TypeError, KeyError):
+            user = users.get(actor)
+        if user is None:
+            try:
+                user = users[actor]
+            except (AttributeError, TypeError, KeyError):
+                user = None
+        return UserIdentity.from_mumble(user, actor if isinstance(actor, int) else None)
+
+    def _connected_identities(self) -> list[UserIdentity]:
+        users = getattr(self.mumble, "users", {})
+        try:
+            values = users.values()
+            return [UserIdentity.from_mumble(user) for user in values]
+        except (AttributeError, TypeError):
+            return []
+
+    def identity_from_name(self, name: str) -> UserIdentity | None:
+        """Resolve a ban/admin target without accepting an ambiguous name."""
+        parsed = UserIdentity.from_key(name)
+        if parsed.key:
+            return parsed
+        matches = [
+            identity
+            for identity in self._connected_identities()
+            if identity.key and identity.name.casefold() == name.strip().casefold()
+        ]
+        unique = {identity.key: identity for identity in matches}
+        return next(iter(unique.values())) if len(unique) == 1 else None
+
+    def _legacy_admin_matches(self, entry: str, identity: UserIdentity) -> bool:
+        """Honor only an existing explicit mapping for a legacy admin name.
+
+        A display name is not proof of identity.  Automatically creating a new
+        mapping here would let a registered user claim an unused administrator
+        name, so first-time legacy entries fail closed until the administrator
+        configures a stable id:/cert: entry or supplies an explicit mapping.
+        """
+        if not identity.key or not (identity.registered or identity.certificate_hash):
+            return False
+        try:
+            mapped = self.db.get("admin_identity", entry, fallback="")
+        except (AttributeError, TypeError, KeyError):
+            return False
+        if not isinstance(mapped, str) or not mapped:
+            return False
+        # An existing mapping remains authoritative across display-name changes.
+        return mapped == identity.key
+
+    def is_admin(self, user: str, identity: Any = None) -> bool:
+        """Check authorization using stable identity, never a bare display name."""
+        if identity is None:
+            candidate = UserIdentity.coerce(user)
+        elif isinstance(identity, UserIdentity):
+            candidate = identity
+        elif hasattr(identity, "actor"):
+            candidate = self.identity_from_text(identity)
+        else:
+            candidate = UserIdentity.coerce(identity)
+        if candidate is None:
+            return False
+
+        entries = self.config.get("bot", "admin", fallback="").rstrip().split(";")
+        for raw_entry in entries:
+            entry = raw_entry.strip()
+            if not entry:
+                continue
+            if entry.startswith(("id:", "cert:", "config:")):
+                if candidate.key and entry == candidate.key:
+                    return True
+            elif self._legacy_admin_matches(entry, candidate):
+                return True
+        return False
+
+    def is_user_banned(self, identity: UserIdentity) -> bool:
+        """Check stable bans, migrating a matching legacy name ban when possible."""
+        try:
+            rows = self.db.items("user_ban")
+        except (AttributeError, TypeError, KeyError):
+            return False
+        if not isinstance(rows, (list, tuple)):
+            return False
+        for row in rows:
+            if not isinstance(row, (list, tuple)):
+                continue
+            entry = row[0].strip() if isinstance(row[0], str) else ""
+            if not entry:
+                continue
+            if entry.startswith(("id:", "cert:")):
+                if identity.key and entry == identity.key:
+                    return True
+                continue
+            # Legacy rows are case-insensitive for compatibility.  Once the
+            # user is seen, replace the mutable name with their stable key so a
+            # later rename cannot evade the ban.
+            if identity.name and entry.casefold() == identity.name.casefold():
+                if identity.key:
+                    self.db.remove_option("user_ban", entry)
+                    self.db.set("user_ban", identity.key, None)
+                return True
+        return False
 
     # =======================
     #   Other Mumble Events
@@ -666,6 +783,29 @@ class MumbleBot:
                 music_wrapper.format_debug_string(),
             )
             return
+
+        # Authoritative last check before ffmpeg/yt-dlp receives any remote
+        # URL.  This covers restored items, radio, and secondary stream URLs.
+        item = music_wrapper.item()
+        candidates = [getattr(item, "url", "")]
+        if isinstance(item, URLItem):
+            candidates.append(item.stream_url)
+        for candidate in candidates:
+            if not isinstance(candidate, str) or not candidate:
+                continue
+            try:
+                check_url(candidate, self.config, getattr(self, "db", None))
+            except URLPolicyError as error:
+                message = (
+                    tr("url_ban", url=escape(candidate))
+                    if error.reason == "banned"
+                    else tr("bad_url")
+                )
+                self.send_channel_msg(message)
+                self.playlist.remove_by_id(music_wrapper.id)
+                self.cache.free_and_delete(music_wrapper.id)
+                return
+
         self.live_reconnect_blocked = False
         self._pipe_proc = None
 
@@ -731,6 +871,10 @@ class MumbleBot:
             # workarounds in this file.
             if start_from > 0:
                 command += ["-ss", f"{start_from:f}"]
+            # Do not let a remote playlist redirect ffmpeg to local files or
+            # other non-network protocols.  IP egress filtering still belongs
+            # at the deployment proxy when the opt-in policy is not enough.
+            command += ["-protocol_whitelist", "http,https,tcp,tls,crypto"]
             command += ["-i", uri]
         else:
             command += ["-i", uri, "-ss", f"{start_from:f}"]

@@ -1,4 +1,6 @@
 
+import logging
+import queue
 import threading
 from collections.abc import Callable
 from typing import Any
@@ -21,6 +23,10 @@ from pymumble_py3.pymumble_constants import (
     PYMUMBLE_CLBK_USERUPDATED,
 )
 
+log = logging.getLogger("PyMumble")
+TEXT_CALLBACK_WORKERS = 2
+TEXT_CALLBACK_QUEUE_SIZE = 64
+
 
 class CallBacks(dict):
     """
@@ -32,6 +38,14 @@ class CallBacks(dict):
     """
     def __init__(self) -> None:
         super().__init__()
+        self._text_queue: queue.Queue[
+            tuple[Callable[..., Any], tuple[Any, ...]] | None
+        ] = queue.Queue(maxsize=TEXT_CALLBACK_QUEUE_SIZE)
+        self._text_workers: list[threading.Thread] = []
+        self._text_worker_lock = threading.Lock()
+        self._text_workers_started = False
+        self._text_shutdown = False
+        self._text_drop_logged = False
         self.update({
             PYMUMBLE_CLBK_CONNECTED: None,  # Connection succeeded
             PYMUMBLE_CLBK_DISCONNECTED: None,  # Connection as been dropped
@@ -91,6 +105,54 @@ class CallBacks(dict):
 
         self[callback] = None
 
+    def _ensure_text_workers(self) -> None:
+        with self._text_worker_lock:
+            if self._text_shutdown:
+                return
+            if self._text_workers_started:
+                return
+            self._text_workers_started = True
+            for index in range(TEXT_CALLBACK_WORKERS):
+                worker = threading.Thread(
+                    target=self._text_worker,
+                    name=f"pymumble-text-{index}",
+                    daemon=True,
+                )
+                self._text_workers.append(worker)
+                worker.start()
+
+    def _text_worker(self) -> None:
+        while True:
+            work = self._text_queue.get()
+            try:
+                if work is None:
+                    return
+                func, parameters = work
+                try:
+                    func(*parameters)
+                except Exception:
+                    # A bad command must not kill the bounded worker pool.
+                    log.exception("text callback failed")
+            finally:
+                self._text_queue.task_done()
+
+    def _submit_text_callback(
+        self, func: Callable[..., Any], parameters: tuple[Any, ...]
+    ) -> None:
+        if self._text_shutdown:
+            return
+        self._ensure_text_workers()
+        if self._text_shutdown:
+            return
+        try:
+            self._text_queue.put_nowait((func, parameters))
+        except queue.Full:
+            # Never block the pymumble control/audio thread on a flood.  Log
+            # the first drop; subsequent drops are still bounded by the queue.
+            if not self._text_drop_logged:
+                self._text_drop_logged = True
+                log.warning("text callback queue full; dropping excess messages")
+
     def call_callback(self, callback: str, *pos_parameters: Any) -> None:
         """Call all the registered function for a specific callback."""
         if callback not in self:
@@ -98,11 +160,25 @@ class CallBacks(dict):
 
         if self[callback]:
             for func in self[callback]:
-                if callback is PYMUMBLE_CLBK_TEXTMESSAGERECEIVED:
-                    thr = threading.Thread(target=func, args=pos_parameters)
-                    thr.start()
+                if callback == PYMUMBLE_CLBK_TEXTMESSAGERECEIVED:
+                    self._submit_text_callback(func, pos_parameters)
                 else:
                     func(*pos_parameters)
+
+    def shutdown(self) -> None:
+        """Stop workers without blocking indefinitely on a full queue."""
+        with self._text_worker_lock:
+            self._text_shutdown = True
+            workers = list(self._text_workers)
+            self._text_workers = []
+            self._text_workers_started = False
+        for _ in workers:
+            try:
+                self._text_queue.put_nowait(None)
+            except queue.Full:
+                break
+        for worker in workers:
+            worker.join(timeout=1.0)
 
     def __call__(self, callback: str, *pos_parameters: Any) -> None:
         """shortcut to be able to call the dict element as a function"""
