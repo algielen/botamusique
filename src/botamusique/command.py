@@ -20,6 +20,7 @@ from botamusique.accounts import (
 from botamusique.constants import commands
 from botamusique.constants import tr_cli as tr
 from botamusique.database import Condition, MusicDatabase, SettingsDatabase
+from botamusique.identity import normalize_certificate_hash
 from botamusique.localfiles import LocalFiles, UnsafePath, is_safe_dir
 from botamusique.media import playlist
 from botamusique.media.cache import CachedItemWrapper
@@ -55,6 +56,12 @@ def register_all_commands(bot: MumbleBot) -> None:
         commands("help", bot.config),
         cmd_help,
         no_partial_match=False,
+        access_outside_channel=True,
+    )
+    bot.register_command(
+        commands("identity", bot.config),
+        cmd_identity,
+        no_partial_match=True,
         access_outside_channel=True,
     )
     bot.register_command(
@@ -2067,6 +2074,44 @@ def cmd_web_user_list(
         bot.send_msg(tr("web_user_list", users=", ".join(web_users)), text)
     else:
         bot.send_msg(tr("command_disabled", command=command), text)
+
+
+def cmd_identity(
+    bot: MumbleBot, user: str, text: Any, command: str, parameter: str
+) -> None:
+    """Send the requesting user their own stable Mumble identity privately."""
+    if parameter:
+        bot.send_msg(tr("bad_parameter", command=escape_html(command)), text)
+        return
+
+    identity = bot.identity_from_text(text)
+    certificate_hash = normalize_certificate_hash(identity.certificate_hash)
+    if identity.registered:
+        account_type = tr("identity_type_registered")
+    elif certificate_hash:
+        account_type = tr("identity_type_certificate")
+    else:
+        account_type = tr("identity_type_guest")
+
+    stable_id = identity.key or tr("identity_unavailable")
+    user_id = (
+        str(identity.user_id)
+        if identity.user_id is not None
+        else tr("identity_not_provided")
+    )
+    message = tr(
+        "identity_response",
+        name=escape_html(identity.name or user or tr("identity_unknown")),
+        stable_id=escape_html(stable_id),
+        registered=tr("identity_yes") if identity.registered else tr("identity_no"),
+        user_id=escape_html(user_id),
+        certificate_hash=escape_html(certificate_hash or tr("identity_not_provided")),
+        account_type=account_type,
+        admin=tr("identity_yes") if bot.is_admin(user, identity) else tr("identity_no"),
+    )
+    if not identity.key:
+        message += "<br />" + tr("identity_guest_help")
+    bot.send_msg(message, text)
 
 
 def cmd_version(
