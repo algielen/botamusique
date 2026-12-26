@@ -79,30 +79,57 @@ def _port(parsed: Any) -> int | None:
     return None
 
 
-def _same_origin(candidate: str, *, is_origin: bool) -> bool:
-    """Compare scheme/host/effective port with the current request origin."""
+def _origin_parts(
+    value: str, *, is_origin: bool = False
+) -> tuple[str, str, int] | None:
+    """Return normalized scheme/hostname/effective port, or None if invalid."""
     try:
-        parsed = urlparse(candidate.strip())
-        expected = urlparse(request.host_url)
-        if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
-            return False
-        if not expected.hostname or _port(parsed) is None:
-            return False
+        parsed = urlparse(value.strip())
+        scheme = parsed.scheme.lower()
+        hostname = parsed.hostname
+        if scheme not in ("http", "https") or not hostname:
+            return None
         if is_origin and (
             parsed.path not in ("", "/") or parsed.query or parsed.fragment
         ):
-            return False
-        return (
-            parsed.scheme.lower(),
-            parsed.hostname.lower(),
-            _port(parsed),
-        ) == (
-            expected.scheme.lower(),
-            expected.hostname.lower(),
-            _port(expected),
-        )
+            return None
+        port = _port(parsed)
+        if port is None:
+            return None
+        return scheme, hostname.lower(), port
     except (TypeError, ValueError, AttributeError):
-        return False
+        return None
+
+
+def _same_origin(candidate: str, *, is_origin: bool) -> bool:
+    """Compare scheme/host/effective port with the current request origin."""
+    expected = _origin_parts(request.host_url)
+    received = _origin_parts(candidate, is_origin=is_origin)
+    return expected is not None and received == expected
+
+
+def _format_origin_parts(parts: tuple[str, str, int] | None) -> str:
+    if parts is None:
+        return "invalid"
+    return f"scheme={parts[0]} port={parts[2]}"
+
+
+def _log_rejected_origin(candidate: str, *, is_origin: bool) -> None:
+    """Log comparison details without recording hostnames or credentials."""
+    expected = _origin_parts(request.host_url)
+    received = _origin_parts(candidate, is_origin=is_origin) if candidate else None
+    host_match = bool(expected and received and expected[1] == received[1])
+    log.warning(
+        "web: rejected cross-origin %s to %s from %s; "
+        "origin details (hostnames redacted): expected %s; received %s; "
+        "host_match=%s",
+        request.method,
+        request.path,
+        request.remote_addr,
+        _format_origin_parts(expected),
+        _format_origin_parts(received),
+        host_match,
+    )
 
 
 class WebAuthenticator:
@@ -378,12 +405,8 @@ class WebAuthenticator:
                         or (origin and origin.strip().lower() == "null")
                         or not _same_origin(candidate, is_origin=bool(origin))
                     ):
-                        log.warning(
-                            "web: rejected cross-origin %s to %s from %s (Origin: %s)",
-                            request.method,
-                            request.path,
-                            request.remote_addr,
-                            origin,
+                        _log_rejected_origin(
+                            candidate or "", is_origin=bool(origin)
                         )
                         abort(403)
 

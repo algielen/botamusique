@@ -47,7 +47,9 @@ def make_bot(tmp_path, **webinterface):
     return bot, settings
 
 
-def make_client(bot):
+def make_web(bot, *, with_proxy=False):
+    if with_proxy:
+        bot.is_proxied = True
     web = interface.WebInterface(bot)
     app = web.app
 
@@ -57,8 +59,14 @@ def make_client(bot):
     app.add_url_rule('/ping', view_func=web.auth.requires_auth(ping), methods=['POST'])
     app.add_url_rule('/upload', view_func=web.auth.requires_auth(web.upload), methods=['POST'])
     app.config['TESTING'] = True
+    if with_proxy:
+        web.init_proxy()
     app.secret_key = 'test-secret'
-    return app.test_client()
+    return web
+
+
+def make_client(bot, *, with_proxy=False):
+    return make_web(bot, with_proxy=with_proxy).app.test_client()
 
 
 def grant_token(bot, settings, token='secrettoken', user='id:7'):
@@ -75,6 +83,16 @@ def grant_token(bot, settings, token='secrettoken', user='id:7'):
 
 def login(client, token='secrettoken', origin='http://localhost'):
     return client.post('/ping', data={'token': token}, headers={'Origin': origin})
+
+
+def proxy_login(client, headers, *, token='secrettoken',
+                origin='https://music.example.com',
+                base_url='http://music.example.com/', path='/ping',
+                remote_addr=None):
+    environ = {'REMOTE_ADDR': remote_addr} if remote_addr else {}
+    return client.post(path, data={'token': token},
+                       headers={'Origin': origin, **headers}, base_url=base_url,
+                       environ_overrides=environ)
 
 
 def test_unknown_auth_method_fails_closed(tmp_path):
@@ -153,7 +171,8 @@ def test_reverse_proxied_ignores_headers_from_untrusted_peer():
     wrapped = ReverseProxied(app, ('127.0.0.0/8', '::1'))
     env = {'REMOTE_ADDR': '203.0.113.5', 'PATH_INFO': '/myprefix/post',
            'HTTP_X_SCRIPT_NAME': '/myprefix', 'HTTP_X_REAL_IP': '10.0.0.9',
-           'HTTP_X_SCHEME': 'https'}
+           'HTTP_X_SCHEME': 'https', 'HTTP_X_FORWARDED_SCHEME': 'https',
+           'HTTP_X_FORWARDED_PROTO': 'https'}
     list(wrapped(env, lambda *a: None))
     assert seen['script_name'] == '' and seen['remote'] == '203.0.113.5' and seen['scheme'] == ''
     env2 = dict(env, REMOTE_ADDR='127.0.0.1')
@@ -168,13 +187,330 @@ def test_reverse_proxied_warns_once_when_ignoring_untrusted_headers(caplog):
 
     wrapped = ReverseProxied(app, ('127.0.0.0/8', '::1'))
     env = {'REMOTE_ADDR': '203.0.113.5', 'PATH_INFO': '/x',
-           'HTTP_X_REAL_IP': '10.0.0.9'}
+           'HTTP_X_REAL_IP': '10.0.0.9', 'HTTP_X_FORWARDED_PROTO': 'https',
+           'HTTP_X_FORWARDED_SCHEME': 'https'}
     with caplog.at_level('WARNING', logger='bot'):
         list(wrapped(dict(env), lambda *a: None))
         list(wrapped(dict(env), lambda *a: None))
     warnings = [r for r in caplog.records if 'trusted_proxies' in r.message]
     assert len(warnings) == 1  # warned once per peer, not per request
     assert '203.0.113.5' in warnings[0].message
+    assert 'X-Forwarded-Proto' in warnings[0].message
+    assert 'X-Forwarded-Scheme' in warnings[0].message
+
+
+def test_reverse_proxied_warns_for_empty_untrusted_header(caplog):
+    def app(environ, start_response):
+        start_response('200 OK', [])
+        return [b'']
+
+    wrapped = ReverseProxied(app, ('127.0.0.0/8', '::1'))
+    env = {'REMOTE_ADDR': '203.0.113.5', 'PATH_INFO': '/x',
+           'HTTP_X_FORWARDED_PROTO': ''}
+    with caplog.at_level('WARNING', logger='bot'):
+        list(wrapped(env, lambda *a: None))
+    warnings = [r for r in caplog.records if 'untrusted peer' in r.message]
+    assert len(warnings) == 1
+
+
+def test_reverse_proxied_invalid_scheme_warns_once_per_peer(caplog):
+    def app(environ, start_response):
+        start_response('200 OK', [])
+        return [b'']
+
+    wrapped = ReverseProxied(app, ('127.0.0.0/8', '::1'))
+    env = {'REMOTE_ADDR': '127.0.0.1', 'PATH_INFO': '/x',
+           'HTTP_X_FORWARDED_PROTO': 'https, http'}
+    with caplog.at_level('WARNING', logger='bot'):
+        list(wrapped(dict(env), lambda *a: None))
+        list(wrapped(dict(env), lambda *a: None))
+    warnings = [r for r in caplog.records if 'rejecting invalid' in r.message]
+    assert len(warnings) == 1
+
+
+@pytest.mark.parametrize('headers', [
+    {'X-Scheme': 'https'},
+    {'X-Forwarded-Proto': 'https'},
+    {'X-Forwarded-Scheme': 'https'},
+    {'X-Forwarded-Proto': 'https', 'X-Forwarded-Scheme': 'https'},
+    {'X-Scheme': 'https', 'X-Forwarded-Proto': 'HTTPS',
+     'X-Forwarded-Scheme': ' https '},
+], ids=['legacy', 'proto', 'forwarded-scheme', 'npm-pair', 'normalized-agreement'])
+def test_integrated_proxy_scheme_headers_accept_matching_https_origin(tmp_path, headers):
+    bot, settings = make_bot(tmp_path, access_address='https://music.example.com')
+    grant_token(bot, settings)
+    client = make_client(bot, with_proxy=True)
+
+    response = proxy_login(client, headers)
+
+    assert response.status_code == 200
+    assert 'Secure' in response.headers.get('Set-Cookie', '')
+    with client.session_transaction(base_url='https://music.example.com/') as sess:
+        assert sess['user'] == 'id:7'
+        assert 'token' in sess
+        assert 'user_name' in sess
+
+
+@pytest.mark.parametrize('header', [
+    'X-Scheme', 'X-Forwarded-Proto', 'X-Forwarded-Scheme',
+])
+def test_integrated_proxy_ignores_untrusted_scheme_spoofing(tmp_path, header):
+    bot, settings = make_bot(tmp_path, access_address='https://music.example.com')
+    grant_token(bot, settings)
+    client = make_client(bot, with_proxy=True)
+
+    response = proxy_login(client, {header: 'https'},
+                           remote_addr='203.0.113.5')
+
+    assert response.status_code == 403
+    assert response.headers.get('Set-Cookie') is None
+    with client.session_transaction(base_url='https://music.example.com/') as sess:
+        assert 'user' not in sess
+
+
+@pytest.mark.parametrize('headers', [
+    {'X-Scheme': ''},
+    {'X-Forwarded-Proto': 'https, http'},
+    {'X-Scheme': 'https', 'X-Forwarded-Proto': 'http'},
+], ids=['empty', 'malformed', 'conflicting'])
+def test_integrated_proxy_untrusted_invalid_scheme_headers_are_ignored(
+        tmp_path, headers):
+    bot, settings = make_bot(tmp_path)
+    grant_token(bot, settings)
+    client = make_client(bot, with_proxy=True)
+
+    response = proxy_login(client, headers, origin='http://music.example.com',
+                           remote_addr='203.0.113.5')
+
+    assert response.status_code == 200
+    with client.session_transaction(base_url='http://music.example.com/') as sess:
+        assert sess['user'] == 'id:7'
+
+
+@pytest.mark.parametrize('headers', [
+    {'X-Scheme': ''},
+    {'X-Forwarded-Proto': ''},
+    {'X-Forwarded-Proto': '   '},
+    {'X-Forwarded-Proto': 'ftp'},
+    {'X-Forwarded-Proto': 'https, http'},
+    {'X-Forwarded-Proto': 'https, https'},
+    {'X-Forwarded-Proto': 'https https'},
+    {'X-Scheme': 'https', 'X-Forwarded-Proto': 'http'},
+    {'X-Forwarded-Scheme': 'https', 'X-Forwarded-Proto': 'http'},
+], ids=['empty-legacy', 'empty-proto', 'whitespace', 'unknown', 'multiple-values',
+        'duplicate-values', 'separate-values', 'legacy-conflict', 'alias-conflict'])
+def test_integrated_proxy_invalid_scheme_headers_fail_closed(tmp_path, headers):
+    bot, settings = make_bot(tmp_path, access_address='https://music.example.com')
+    grant_token(bot, settings)
+    client = make_client(bot, with_proxy=True)
+
+    response = proxy_login(client, headers)
+
+    assert response.status_code == 400
+    assert response.headers.get('Set-Cookie') is None
+    with client.session_transaction(base_url='https://music.example.com/') as sess:
+        assert 'user' not in sess
+        assert 'token' not in sess
+
+
+def test_integrated_proxy_invalid_scheme_is_rejected_on_get_before_routing(tmp_path):
+    bot, _ = make_bot(tmp_path)
+    client = make_client(bot, with_proxy=True)
+
+    response = client.get('/ping', headers={'X-Forwarded-Proto': 'ftp'},
+                          base_url='http://music.example.com/')
+
+    assert response.status_code == 400
+    assert response.headers.get('Set-Cookie') is None
+
+
+def test_reverse_proxied_rejects_conflict_before_mutating_environ():
+    called = []
+
+    def app(environ, start_response):
+        called.append(True)
+        start_response('200 OK', [])
+        return [b'']
+
+    wrapped = ReverseProxied(app, ('127.0.0.0/8', '::1'))
+    env = {'REMOTE_ADDR': '127.0.0.1', 'PATH_INFO': '/xana/ping',
+           'SCRIPT_NAME': '', 'wsgi.url_scheme': 'http',
+           'HTTP_X_SCRIPT_NAME': '/xana', 'HTTP_X_REAL_IP': '198.51.100.24',
+           'HTTP_X_SCHEME': 'https', 'HTTP_X_FORWARDED_PROTO': 'http'}
+    responses = []
+
+    def start_response(status, headers):
+        responses.append((status, headers))
+
+    body = b''.join(wrapped(env, start_response))
+
+    assert responses[0][0] == '400 Bad Request'
+    assert b'Invalid or conflicting forwarded scheme headers' in body
+    assert not called
+    assert env['SCRIPT_NAME'] == ''
+    assert env['PATH_INFO'] == '/xana/ping'
+    assert env['REMOTE_ADDR'] == '127.0.0.1'
+    assert env['wsgi.url_scheme'] == 'http'
+
+
+def test_integrated_proxy_explicit_http_scheme_preserves_http_origin(tmp_path):
+    bot, settings = make_bot(tmp_path)
+    grant_token(bot, settings)
+    client = make_client(bot, with_proxy=True)
+
+    response = proxy_login(client, {'X-Forwarded-Proto': 'http'},
+                           origin='http://music.example.com')
+
+    assert response.status_code == 200
+    with client.session_transaction(base_url='http://music.example.com/') as sess:
+        assert sess['user'] == 'id:7'
+
+
+def test_integrated_proxy_referer_fallback_uses_corrected_scheme(tmp_path):
+    bot, settings = make_bot(tmp_path, access_address='https://music.example.com')
+    grant_token(bot, settings)
+    client = make_client(bot, with_proxy=True)
+
+    response = client.post(
+        '/ping', data={'token': 'secrettoken'},
+        headers={'Referer': 'https://music.example.com/some/page',
+                 'X-Forwarded-Proto': 'https'},
+        base_url='http://music.example.com/',
+    )
+
+    assert response.status_code == 200
+    with client.session_transaction(base_url='https://music.example.com/') as sess:
+        assert sess['user'] == 'id:7'
+
+
+@pytest.mark.parametrize(('base_url', 'origin', 'expected_status'), [
+    ('http://music.example.com:8443/', 'https://music.example.com:8443', 200),
+    ('http://music.example.com:8443/', 'https://music.example.com', 403),
+    ('http://internal.example:8181/', 'https://music.example.com', 403),
+], ids=['nondefault-port-match', 'port-mismatch', 'host-mismatch'])
+def test_integrated_proxy_preserves_host_and_port_checks(
+        tmp_path, base_url, origin, expected_status):
+    bot, settings = make_bot(tmp_path, access_address='https://music.example.com')
+    grant_token(bot, settings)
+    client = make_client(bot, with_proxy=True)
+
+    response = proxy_login(client, {'X-Forwarded-Proto': 'https'},
+                           origin=origin, base_url=base_url)
+
+    assert response.status_code == expected_status
+    if expected_status == 200:
+        assert response.headers.get('Set-Cookie') is not None
+    else:
+        assert response.headers.get('Set-Cookie') is None
+
+
+@pytest.mark.parametrize(('base_url', 'origin'), [
+    ('http://localhost/', 'http://localhost'),
+    ('http://localhost:8181/', 'http://localhost:8181'),
+    ('http://127.0.0.1:8181/', 'http://127.0.0.1:8181'),
+], ids=['default-host', 'custom-host', 'configured-default'])
+def test_integrated_proxy_without_scheme_headers_preserves_direct_origins(
+        tmp_path, base_url, origin):
+    bot, settings = make_bot(tmp_path, access_address='http://127.0.0.1:8181')
+    grant_token(bot, settings)
+    client = make_client(bot, with_proxy=True)
+
+    response = proxy_login(client, {}, origin=origin, base_url=base_url)
+
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize(('trusted', 'remote', 'expected_status'), [
+    ('192.0.2.0/24', '192.0.2.10', 200),
+    ('192.0.2.0/24', '198.51.100.10', 403),
+    ('2001:db8::/32', '2001:db8::1', 200),
+], ids=['ipv4-member', 'ipv4-nonmember', 'ipv6-member'])
+def test_integrated_proxy_custom_trusted_cidrs(
+        tmp_path, trusted, remote, expected_status):
+    bot, settings = make_bot(tmp_path, access_address='https://music.example.com',
+                             trusted_proxies=trusted)
+    grant_token(bot, settings)
+    client = make_client(bot, with_proxy=True)
+
+    response = proxy_login(client, {'X-Forwarded-Proto': 'https'},
+                           remote_addr=remote)
+
+    assert response.status_code == expected_status
+
+
+def test_integrated_proxy_prefix_and_scheme_alias(tmp_path):
+    bot, settings = make_bot(tmp_path, access_address='https://music.example.com/xana')
+    grant_token(bot, settings)
+    client = make_client(bot, with_proxy=True)
+
+    response = proxy_login(client, {
+        'X-Forwarded-Proto': 'https', 'X-Script-Name': '/xana',
+    }, path='/xana/ping')
+
+    assert response.status_code == 200
+
+
+def test_integrated_proxy_scheme_header_does_not_change_cookie_secure_flag(tmp_path):
+    bot, settings = make_bot(tmp_path, access_address='http://localhost')
+    grant_token(bot, settings)
+    client = make_client(bot, with_proxy=True)
+
+    response = proxy_login(client, {'X-Forwarded-Proto': 'https'})
+
+    assert response.status_code == 200
+    assert client.application.config['SESSION_COOKIE_SECURE'] is False
+    assert 'Secure' not in response.headers.get('Set-Cookie', '')
+
+
+def test_integrated_proxy_client_ip_still_drives_ban_accounting(tmp_path):
+    bot, settings = make_bot(tmp_path, access_address='https://music.example.com',
+                             max_attempts=1)
+    grant_token(bot, settings)
+    web = make_web(bot, with_proxy=True)
+    client = web.app.test_client()
+    headers = {'X-Forwarded-Proto': 'https', 'X-Real-IP': '198.51.100.24'}
+
+    proxy_login(client, headers, token='wrong')
+    proxy_login(client, headers, token='wrong')
+
+    assert web.auth.bad_access_count == {'198.51.100.24': 2}
+    assert web.auth.banned_ip == ['198.51.100.24']
+    assert proxy_login(client, headers).status_code == 403
+
+
+def test_integrated_proxy_untrusted_real_ip_does_not_change_ban_identity(tmp_path):
+    bot, settings = make_bot(tmp_path, max_attempts=1)
+    grant_token(bot, settings)
+    web = make_web(bot, with_proxy=True)
+    client = web.app.test_client()
+
+    proxy_login(client, {'X-Real-IP': '198.51.100.24'}, token='wrong',
+                origin='http://music.example.com', remote_addr='203.0.113.5')
+
+    assert web.auth.bad_access_count == {'203.0.113.5': 1}
+    assert '198.51.100.24' not in web.auth.bad_access_count
+
+
+def test_origin_rejection_log_redacts_hostnames_and_credentials(tmp_path, caplog):
+    bot, settings = make_bot(tmp_path)
+    grant_token(bot, settings)
+    client = make_client(bot, with_proxy=True)
+
+    with caplog.at_level('WARNING', logger='bot'):
+        response = proxy_login(
+            client, {}, origin='https://user:password@music.example.com'
+        )
+
+    assert response.status_code == 403
+    message = '\n'.join(
+        record.getMessage() for record in caplog.records if record.name == 'bot'
+    )
+    assert 'expected scheme=http port=80' in message
+    assert 'received scheme=https port=443' in message
+    assert 'host_match=True' in message
+    assert 'music.example.com' not in message
+    assert 'user:password' not in message
+    assert 'secrettoken' not in message
 
 
 def test_upload_over_max_size_returns_413_and_removes_file(tmp_path):
