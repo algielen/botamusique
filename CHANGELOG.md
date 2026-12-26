@@ -8,6 +8,8 @@ Versions correspond to the git tags; the current version is aligned with `versio
 
 - **Proxy compatibility:** trusted reverse proxies can now use `X-Forwarded-Proto` and `X-Forwarded-Scheme` alongside legacy `X-Scheme`. Every supplied scheme header must contain one HTTP/HTTPS token and all values must agree; invalid or conflicting values from trusted proxies receive 400 before authentication, while headers from untrusted peers remain ignored. Origin rejection logs now redact hostnames and credentials and include scheme/port/host-match diagnostics.
 
+- **Configuration guidance:** removed reusable weak credential examples and clarified secure listening, HTTPS, proxy trust, secret, token-lifetime, and upload settings. No configuration keys or default values changed.
+
 ## [v8.14.0] - 2026-12-25
 
 - **Identity command:** new `!me` and `!id` aliases privately return the requesting user's stable Mumble identity, registration details, certificate hash, account type, and effective admin status. The admin configuration example explains how to obtain the stable ID.
