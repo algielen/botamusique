@@ -122,7 +122,7 @@ Caveats:
 
 ## Configuration
 
-Copy `configuration.example.ini` to `configuration.ini` and edit it. Do **not** modify `configuration.default.ini` — it is the fallback for any option not set in `configuration.ini` and serves as the schema reference. The bot validates config keys against `configuration.default.ini` on startup and will refuse to start if unknown keys are found.
+Copy `configuration.example.ini` to `configuration.ini` and edit it. `configuration.default.ini` is the fallback for any option not set in `configuration.ini` and serves as the schema reference. Do not change its default values unless explicitly requested; update its comments when needed to keep them aligned with the implementation. The bot validates config keys against `configuration.default.ini` on startup and will refuse to start if unknown keys are found.
 
 ## Architecture
 
@@ -167,7 +167,7 @@ Items go through states: `pending → validated → yes` (or `failed`). `MusicCa
 
 ### Web interface (`src/botamusique/interface.py`, `src/botamusique/web_auth.py`)
 
-A Flask app served on a daemon thread. `WebInterface` (in `src/botamusique/interface.py`) is instantiated with the `MumbleBot` in `start_web_interface(addr, port, bot)` in `src/botamusique/main.py` and owns the bot reference (`self.bot`), the Flask app/blueprint, and the authenticator — no module-level mutable state. Routes are registered in `WebInterface._register_routes()`, wrapped with `self.auth.requires_auth(...)`; the current username is per-request state on `flask.g`, read via `web_auth.current_user()`. Authentication (password/token methods, bad-attempt counting, IP bans) lives in `WebAuthenticator` in `src/botamusique/web_auth.py`. Supports reverse-proxy deployment via `X-Script-Name` / `X-Scheme` / `X-Real-IP` headers (`ReverseProxied` middleware).
+A Flask app served on a daemon thread. `WebInterface` (in `src/botamusique/interface.py`) is instantiated with the `MumbleBot` in `start_web_interface(addr, port, bot)` in `src/botamusique/main.py` and owns the bot reference (`self.bot`), the Flask app/blueprint, and the authenticator — no module-level mutable state. Routes are registered in `WebInterface._register_routes()`, wrapped with `self.auth.requires_auth(...)`; the current username is per-request state on `flask.g`, read via `web_auth.current_user()`. Authentication (password/token methods, bad-attempt counting, IP bans) lives in `WebAuthenticator` in `src/botamusique/web_auth.py`. Supports reverse-proxy deployment via `X-Script-Name` / `X-Scheme` / `X-Forwarded-Scheme` / `X-Forwarded-Proto` / `X-Real-IP` headers (`ReverseProxied` middleware). Scheme headers must contain one HTTP/HTTPS token and agree when combined; invalid or conflicting values from trusted proxies are rejected before authentication.
 
 ### Translation (`src/botamusique/constants.py`)
 

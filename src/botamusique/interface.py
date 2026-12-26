@@ -75,25 +75,45 @@ class _CappedStream:
         return chunk
 
 
+_FORWARDED_HEADERS = (
+    "HTTP_X_SCRIPT_NAME",
+    "HTTP_X_SCHEME",
+    "HTTP_X_FORWARDED_SCHEME",
+    "HTTP_X_FORWARDED_PROTO",
+    "HTTP_X_REAL_IP",
+)
+_SCHEME_HEADERS = (
+    "HTTP_X_SCHEME",
+    "HTTP_X_FORWARDED_SCHEME",
+    "HTTP_X_FORWARDED_PROTO",
+)
+
+
 class ReverseProxied:
     """Wrap the application in this middleware and configure the
     front-end server to add these headers, to let you quietly bind
     this to a URL other than / and to an HTTP scheme that is
     different than what is used locally.
 
+    The external scheme can be supplied through X-Forwarded-Proto,
+    X-Forwarded-Scheme, or the legacy X-Scheme header. If more than one is
+    present, every value must be a single HTTP/HTTPS token and they must agree.
+
     In nginx:
     location /myprefix {
         proxy_pass http://192.168.0.1:5001;
         proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Scheme $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Script-Name /myprefix;
         }
 
     :param app: the WSGI application
     :param trusted_proxies: networks (CIDR strings) whose X-Script-Name /
-        X-Scheme / X-Real-IP headers are honored. Defaults to loopback only;
-        add the reverse proxy's address when it runs on another host.
+        X-Scheme / X-Forwarded-Scheme / X-Forwarded-Proto / X-Real-IP headers
+        are honored. Defaults to loopback only; add the reverse proxy's address
+        when it runs on another host. The proxy must overwrite or strip these
+        headers from client requests.
     """
 
     def __init__(
@@ -117,10 +137,59 @@ class ReverseProxied:
             return False
         return any(addr in net for net in self.trusted_networks)
 
+    @staticmethod
+    def _forwarded_scheme(environ: MutableMapping[str, Any]) -> str | None:
+        values: list[str] = []
+        for header in _SCHEME_HEADERS:
+            if header not in environ:
+                continue
+            value = environ.get(header)
+            if not isinstance(value, str):
+                raise ValueError
+            scheme = value.strip().lower()
+            if scheme not in ("http", "https"):
+                raise ValueError
+            values.append(scheme)
+
+        if not values:
+            return None
+        if any(scheme != values[0] for scheme in values[1:]):
+            raise ValueError
+        return values[0]
+
+    @staticmethod
+    def _bad_scheme_response(
+        start_response: Callable[..., Any],
+    ) -> Iterable[bytes]:
+        body = b"Invalid or conflicting forwarded scheme headers\n"
+        start_response(
+            "400 Bad Request",
+            [
+                ("Content-Type", "text/plain; charset=utf-8"),
+                ("Content-Length", str(len(body))),
+            ],
+        )
+        return [body]
+
     def __call__(
         self, environ: MutableMapping[str, Any], start_response: Callable[..., Any]
     ) -> Iterable[bytes]:
         if self._peer_is_trusted(environ):
+            # Validate before changing any WSGI state so a rejected request
+            # cannot partially apply a prefix, scheme, or client address.
+            try:
+                scheme = self._forwarded_scheme(environ)
+            except ValueError:
+                remote = environ.get("REMOTE_ADDR", "")
+                if remote not in self._warned_peers:
+                    self._warned_peers.add(remote)
+                    log.warning(
+                        "web: rejecting invalid or conflicting forwarded scheme "
+                        "headers from trusted peer %s",
+                        remote,
+                    )
+                return self._bad_scheme_response(start_response)
+
             script_name = environ.get("HTTP_X_SCRIPT_NAME", "")
             if script_name:
                 environ["SCRIPT_NAME"] = script_name
@@ -128,23 +197,20 @@ class ReverseProxied:
                 if path_info.startswith(script_name):
                     environ["PATH_INFO"] = path_info[len(script_name) :]
 
-            scheme = environ.get("HTTP_X_SCHEME", "")
-            if scheme:
+            if scheme is not None:
                 environ["wsgi.url_scheme"] = scheme
             real_ip = environ.get("HTTP_X_REAL_IP", "")
             if real_ip:
                 environ["REMOTE_ADDR"] = real_ip
-        elif any(
-            environ.get(h)
-            for h in ("HTTP_X_SCRIPT_NAME", "HTTP_X_SCHEME", "HTTP_X_REAL_IP")
-        ):
+        elif any(h in environ for h in _FORWARDED_HEADERS):
             # Warn once per peer so existing reverse-proxy users see why their
             # prefix/scheme/client-IP stopped applying after the upgrade.
             remote = environ.get("REMOTE_ADDR", "")
             if remote not in self._warned_peers:
                 self._warned_peers.add(remote)
                 log.warning(
-                    "web: ignoring X-Script-Name/X-Scheme/X-Real-IP from untrusted peer %s. "
+                    "web: ignoring X-Script-Name/X-Scheme/X-Forwarded-Scheme/"
+                    "X-Forwarded-Proto/X-Real-IP from untrusted peer %s. "
                     "If this is your reverse proxy, add its address/CIDR to "
                     "'trusted_proxies' in the [webinterface] section of configuration.ini.",
                     remote,
