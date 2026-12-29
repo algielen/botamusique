@@ -53,6 +53,11 @@ from botamusique.web_auth import (
     current_user,
     redact_sensitive_data,
 )
+from botamusique.web_server import (
+    MULTIPART_HEADROOM_BYTES,
+    WebAccessLogMiddleware,
+    create_web_server,
+)
 
 
 class _UploadTooLarge(Exception):
@@ -328,8 +333,37 @@ class WebInterface:
         except URLPolicyError as error:
             abort(403 if error.reason == "banned" else 400)
 
+    def create_server(self, host: str, port: int) -> Any:
+        """Build (but do not start) the embedded Waitress web server.
+
+        The access-log middleware wraps the (possibly ReverseProxied-wrapped)
+        WSGI app and is handed to the server directly rather than assigned to
+        app.wsgi_app, so test_client() requests stay silent.
+        """
+        try:
+            max_upload = util.parse_file_size(
+                self.bot.config.get(
+                    "webinterface", "max_upload_file_size", fallback="30M"
+                )
+            )
+        except ValueError:
+            # A garbage value already breaks the upload endpoint itself; keep
+            # the interface up and backstop with the documented default.
+            log.error(
+                "web: invalid max_upload_file_size %r; using 30M as the "
+                "server request-body limit",
+                self.bot.config.get("webinterface", "max_upload_file_size", fallback=""),
+            )
+            max_upload = util.parse_file_size("30M")
+        return create_web_server(
+            WebAccessLogMiddleware(self.app.wsgi_app),
+            host=host,
+            port=port,
+            max_request_body_size=max_upload + MULTIPART_HEADROOM_BYTES,
+        )
+
     def run(self, port: int, host: str) -> None:
-        self.app.run(port=port, host=host)
+        self.create_server(host, port).run()
 
     def build_tags_color_lookup(self) -> dict[str, str]:
         color_lookup = {}
