@@ -108,6 +108,7 @@ def test_validation_worker_releases_lock_after_malformed_remote_metadata():
     playlist.validating_thread_lock = threading.Lock()
     playlist.playlist_lock = threading.RLock()
     playlist.pending_items = []
+    playlist.retired = False  # __init__ is bypassed here; set every attribute _check_valid touches
     playlist.log = MagicMock()
     playlist.cache = MagicMock()
     playlist.send_channel_msg = MagicMock()

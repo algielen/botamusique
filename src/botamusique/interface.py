@@ -8,6 +8,7 @@ import math
 import shutil
 import sqlite3
 import tempfile
+import threading
 import time
 import uuid
 import zipfile
@@ -41,7 +42,7 @@ from botamusique.localfiles import (
 )
 from botamusique.media.file import FileItem
 from botamusique.media.item import BaseItem
-from botamusique.media.playlist import PlaylistFullError, get_playlist
+from botamusique.media.playlist import PlaylistFullError, set_playlist_mode
 from botamusique.media.radio import RadioItem
 from botamusique.media.url import URLItem
 from botamusique.media.url_from_playlist import PlaylistURLItem
@@ -52,6 +53,11 @@ from botamusique.web_auth import (
     current_identity,
     current_user,
     redact_sensitive_data,
+)
+from botamusique.web_server import (
+    MULTIPART_HEADROOM_BYTES,
+    WebAccessLogMiddleware,
+    create_web_server,
 )
 
 
@@ -128,6 +134,9 @@ class ReverseProxied:
             if net.strip()
         ]
         self._warned_peers: set[str] = set()
+        # Guards the check-then-add on _warned_peers so concurrent requests
+        # from the same peer cannot both pass the check and log twice.
+        self._warn_lock = threading.Lock()
 
     def _peer_is_trusted(self, environ: MutableMapping[str, Any]) -> bool:
         remote = environ.get("REMOTE_ADDR", "")
@@ -181,13 +190,14 @@ class ReverseProxied:
                 scheme = self._forwarded_scheme(environ)
             except ValueError:
                 remote = environ.get("REMOTE_ADDR", "")
-                if remote not in self._warned_peers:
-                    self._warned_peers.add(remote)
-                    log.warning(
-                        "web: rejecting invalid or conflicting forwarded scheme "
-                        "headers from trusted peer %s",
-                        remote,
-                    )
+                with self._warn_lock:
+                    if remote not in self._warned_peers:
+                        self._warned_peers.add(remote)
+                        log.warning(
+                            "web: rejecting invalid or conflicting forwarded scheme "
+                            "headers from trusted peer %s",
+                            remote,
+                        )
                 return self._bad_scheme_response(start_response)
 
             script_name = environ.get("HTTP_X_SCRIPT_NAME", "")
@@ -206,15 +216,16 @@ class ReverseProxied:
             # Warn once per peer so existing reverse-proxy users see why their
             # prefix/scheme/client-IP stopped applying after the upgrade.
             remote = environ.get("REMOTE_ADDR", "")
-            if remote not in self._warned_peers:
-                self._warned_peers.add(remote)
-                log.warning(
-                    "web: ignoring X-Script-Name/X-Scheme/X-Forwarded-Scheme/"
-                    "X-Forwarded-Proto/X-Real-IP from untrusted peer %s. "
-                    "If this is your reverse proxy, add its address/CIDR to "
-                    "'trusted_proxies' in the [webinterface] section of configuration.ini.",
-                    remote,
-                )
+            with self._warn_lock:
+                if remote not in self._warned_peers:
+                    self._warned_peers.add(remote)
+                    log.warning(
+                        "web: ignoring X-Script-Name/X-Scheme/X-Forwarded-Scheme/"
+                        "X-Forwarded-Proto/X-Real-IP from untrusted peer %s. "
+                        "If this is your reverse proxy, add its address/CIDR to "
+                        "'trusted_proxies' in the [webinterface] section of configuration.ini.",
+                        remote,
+                    )
         return self.app(environ, start_response)
 
 
@@ -328,8 +339,37 @@ class WebInterface:
         except URLPolicyError as error:
             abort(403 if error.reason == "banned" else 400)
 
+    def create_server(self, host: str, port: int) -> Any:
+        """Build (but do not start) the embedded Waitress web server.
+
+        The access-log middleware wraps the (possibly ReverseProxied-wrapped)
+        WSGI app and is handed to the server directly rather than assigned to
+        app.wsgi_app, so test_client() requests stay silent.
+        """
+        try:
+            max_upload = util.parse_file_size(
+                self.bot.config.get(
+                    "webinterface", "max_upload_file_size", fallback="30M"
+                )
+            )
+        except ValueError:
+            # A garbage value already breaks the upload endpoint itself; keep
+            # the interface up and backstop with the documented default.
+            log.error(
+                "web: invalid max_upload_file_size %r; using 30M as the "
+                "server request-body limit",
+                self.bot.config.get("webinterface", "max_upload_file_size", fallback=""),
+            )
+            max_upload = util.parse_file_size("30M")
+        return create_web_server(
+            WebAccessLogMiddleware(self.app.wsgi_app),
+            host=host,
+            port=port,
+            max_request_body_size=max_upload + MULTIPART_HEADROOM_BYTES,
+        )
+
     def run(self, port: int, host: str) -> None:
-        self.app.run(port=port, host=host)
+        self.create_server(host, port).run()
 
     def build_tags_color_lookup(self) -> dict[str, str]:
         color_lookup = {}
@@ -513,9 +553,11 @@ class WebInterface:
                     payload["add_item_at_once"], current_user()
                 )
                 if music_wrapper:
-                    self.bot.playlist.insert(
-                        self.bot.playlist.current_index + 1, music_wrapper
-                    )
+                    # Hold the playlist lock across reading current_index and
+                    # inserting so a concurrent removal cannot shift the target.
+                    pl = self.bot.playlist
+                    with pl.playlist_lock:
+                        pl.insert(pl.current_index + 1, music_wrapper)
                     log.info(
                         "web: add to playlist(next): "
                         + music_wrapper.format_debug_string()
@@ -546,9 +588,9 @@ class WebInterface:
                     payload["add_item_next"], current_user()
                 )
                 if music_wrapper:
-                    self.bot.playlist.insert(
-                        self.bot.playlist.current_index + 1, music_wrapper
-                    )
+                    pl = self.bot.playlist
+                    with pl.playlist_lock:
+                        pl.insert(pl.current_index + 1, music_wrapper)
                     log.info(
                         "web: add to playlist(next): "
                         + music_wrapper.format_debug_string()
@@ -588,40 +630,49 @@ class WebInterface:
                     index = int(payload["delete_music"])
                 except ValueError, TypeError:
                     abort(400)
-                if not 0 <= index < len(self.bot.playlist):
-                    abort(400)
-                music_wrapper = self.bot.playlist[index]
-                log.info(
-                    "web: delete from playlist: " + music_wrapper.format_debug_string()
-                )
-
-                if len(self.bot.playlist) >= int(payload["delete_music"]):
-                    index = int(payload["delete_music"])
-
-                    if index == self.bot.playlist.current_index:
-                        # remove() steps current_index back itself; interrupt
-                        # so the bot advances to the displaced item.
-                        self.bot.playlist.remove(index)
-                        if not self.bot.is_pause:
-                            self.bot.interrupt()
-                    else:
-                        self.bot.playlist.remove(index)
+                # Capture the playlist once and hold its lock across the whole
+                # bounds-check/read/remove sequence so a concurrent removal
+                # cannot shift indices in between (wrong item deleted).
+                pl = self.bot.playlist
+                with pl.playlist_lock:
+                    if not 0 <= index < len(pl):
+                        abort(400)
+                    music_wrapper = pl[index]
+                    is_current = index == pl.current_index
+                    # Capture the debug string before remove(): remove() may
+                    # free the wrapper from the cache, and format_debug_string()
+                    # resolves the item through the cache.
+                    debug_string = music_wrapper.format_debug_string()
+                    # remove() steps current_index back itself.
+                    pl.remove(index)
+                log.info("web: delete from playlist: " + debug_string)
+                if is_current and not self.bot.is_pause:
+                    # Interrupt so the bot advances to the displaced item.
+                    self.bot.interrupt()
 
             elif "play_music" in payload:
                 try:
                     index = int(payload["play_music"])
                 except ValueError, TypeError:
                     abort(400)
-                if not 0 <= index < len(self.bot.playlist):
-                    abort(400)
-                music_wrapper = self.bot.playlist[index]
-                log.info("web: jump to: " + music_wrapper.format_debug_string())
-
-                if len(self.bot.playlist) >= int(payload["play_music"]):
-                    self.bot.play(int(payload["play_music"]))
-                    time.sleep(0.1)
+                pl = self.bot.playlist
+                with pl.playlist_lock:
+                    if not 0 <= index < len(pl):
+                        abort(400)
+                    # Capture the debug string under the lock: a concurrent
+                    # remove() may free the wrapper from the cache before the
+                    # log line runs.
+                    debug_string = pl[index].format_debug_string()
+                log.info("web: jump to: " + debug_string)
+                # bot.play re-reads bot.playlist; a mode switch in between can
+                # only retarget the same shared wrappers, which is accepted.
+                self.bot.play(index)
+                time.sleep(0.1)
             elif "move_playhead" in payload:
-                current = self.bot.playlist.current_item()
+                pl = self.bot.playlist
+                with pl.playlist_lock:
+                    current = pl.current_item()
+                    current_index = pl.current_index
                 try:
                     position = float(payload["move_playhead"])
                 except ValueError, TypeError:
@@ -630,7 +681,7 @@ class WebInterface:
                     log.info(
                         f"web: move playhead to {float(payload['move_playhead'])} s."
                     )
-                    self.bot.play(self.bot.playlist.current_index, position)
+                    self.bot.play(current_index, position)
 
             elif "delete_item_from_library" in payload:
                 _id = payload["delete_item_from_library"]
@@ -660,54 +711,22 @@ class WebInterface:
                 action = payload["action"]
                 if action == "random":
                     if self.bot.playlist.mode != "random":
-                        self.bot.playlist = get_playlist(
-                            "random",
-                            self.bot.cache,
-                            self.bot.db,
-                            self.bot.music_db,
-                            self.bot.config,
-                            self.bot.send_channel_msg,
-                            self.bot.playlist,
-                        )
+                        set_playlist_mode(self.bot, "random")
                     else:
                         self.bot.playlist.randomize()
                     self.bot.interrupt()
                     self.bot.db.set("playlist", "playback_mode", "random")
                     log.info("web: playback mode changed to random.")
                 if action == "one-shot":
-                    self.bot.playlist = get_playlist(
-                        "one-shot",
-                        self.bot.cache,
-                        self.bot.db,
-                        self.bot.music_db,
-                        self.bot.config,
-                        self.bot.send_channel_msg,
-                        self.bot.playlist,
-                    )
+                    set_playlist_mode(self.bot, "one-shot")
                     self.bot.db.set("playlist", "playback_mode", "one-shot")
                     log.info("web: playback mode changed to one-shot.")
                 if action == "repeat":
-                    self.bot.playlist = get_playlist(
-                        "repeat",
-                        self.bot.cache,
-                        self.bot.db,
-                        self.bot.music_db,
-                        self.bot.config,
-                        self.bot.send_channel_msg,
-                        self.bot.playlist,
-                    )
+                    set_playlist_mode(self.bot, "repeat")
                     self.bot.db.set("playlist", "playback_mode", "repeat")
                     log.info("web: playback mode changed to repeat.")
                 if action == "autoplay":
-                    self.bot.playlist = get_playlist(
-                        "autoplay",
-                        self.bot.cache,
-                        self.bot.db,
-                        self.bot.music_db,
-                        self.bot.config,
-                        self.bot.send_channel_msg,
-                        self.bot.playlist,
-                    )
+                    set_playlist_mode(self.bot, "autoplay")
                     self.bot.db.set("playlist", "playback_mode", "autoplay")
                     log.info("web: playback mode changed to autoplay.")
                 if action == "rescan":

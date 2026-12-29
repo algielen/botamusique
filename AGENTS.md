@@ -40,6 +40,45 @@ uv run pytest tests/test_crypto.py
 
 ```
 
+### End-to-end tests (local only, not in CI)
+
+`tests/e2e/` starts real infrastructure around the working-tree code: a murmur
+server in a `wslc` container (ephemeral loopback port), the bot as a subprocess
+(`python -m botamusique.main` with `PYTHONPATH=src`, so the working tree is
+tested, not a stale installed wheel), and a pymumble client that registers
+itself on the server with a generated certificate. Scenarios cover: bot
+connect/channel join, chat commands with responses, audio received by a client
+(frame count + signal strength, silence after `!stop`), the `!web` token flow
+with real HTTP login + REST reads, cross-checks between Mumble-side and web-side
+state, and playlist persistence across a bot restart (via the admin `!kill`
+command, which runs the clean exit path that saves the playlist).
+
+```bash
+BAM_E2E=1 uv run pytest tests/e2e -v
+```
+
+Requirements: `wslc` on PATH (the `mumblevoip/mumble-server:latest` image is
+pulled on first run). Takes ~40-60 s. Without `BAM_E2E=1` the module skips, so
+plain `uv run pytest tests/` and CI are unaffected. Notes encoded in the
+harness (`tests/e2e/e2e_harness.py`):
+
+- The pymumble client must call `set_receive_sound(True)` **before** `start()`
+  (sound queues are built per user at construction time).
+- murmur only accepts self-registration from clients presenting a certificate,
+  and the bot's `!web` flow requires a registered identity — the fixture
+  generates a cert and self-registers (user_id 1 on a fresh server, which the
+  generated config uses as `admin = id:1`).
+- The container raises murmur's per-user rate limits (`messageburst`,
+  `messagelimit`, `bandwidth`): at murmur's defaults the server silently
+  ignores a user's packets for some time once hit, which drops the bot's
+  command responses in bursts or right after startup. The defaults apply to
+  real deployments too. `E2EUser.warm_up()` additionally probes with `!version`
+  until responses flow and leaves a clean message queue.
+- After `!stop`, adding a file does not auto-resume playback; tests use
+  `!play 1` to start playback deterministically.
+- Large bot responses (e.g. `!help`, ~4 KB) can arrive with a multi-second
+  delay; tests use short-response commands.
+
 ### Web Frontend (Python)
 
 Build assets in one step. No Node.js required.
@@ -124,6 +163,16 @@ Caveats:
 
 Copy `configuration.example.ini` to `configuration.ini` and edit it. `configuration.default.ini` is the fallback for any option not set in `configuration.ini` and serves as the schema reference. Do not change its default values unless explicitly requested; update its comments when needed to keep them aligned with the implementation. The bot validates config keys against `configuration.default.ini` on startup and will refuse to start if unknown keys are found.
 
+## Security notes
+
+Accepted residual risks from the 2026 security remediation (all GitHub CodeQL alerts closed; the full remediation record was removed as obsolete and lives on in git history):
+
+- **SSRF (CWE-918)**: canonical URL bans and bot-owned redirect checks are enforced, but private-network destination blocking is **opt-in** (`url_block_private_networks = True`, with `url_allowed_networks` for trusted CIDRs) to preserve self-hosted streams. yt-dlp and ffmpeg have independent network stacks and can follow redirects or re-resolve DNS; a filtering HTTP proxy is still required for a hard egress boundary and DNS-rebinding protection. Trusted Mumble users remain the threat boundary when the option is disabled.
+- **TLS certificate verification is off by default** (`tls_verify = off`, historic behavior, non-breaking); a loud warning is logged at startup. Opt-in via `[server]` options: `tls_verify = on` (system CA store plus optional `tls_ca_bundle`, hostname check with `tls_server_name` override) or `tls_verify = pin` (SHA-256 fingerprint in `tls_pinned_fingerprint`, fails closed on mismatch).
+- **POSIX delete race**: a leaf renamed over between the delete-open and the unlinkat can still be unlinked instead of the validated inode; the post-unlink fstat detects this and raises instead of failing silently. Closing it fully needs a delete-by-inode primitive Linux does not offer.
+- **Local filesystem races** in general require write access to the music/tmp folders; the bot runs as a single trusted user against those folders.
+- **Web worker concurrency** (issue #143 and follow-up): the embedded Waitress server uses a bounded pool of 4 worker threads, preserving the concurrent-request behavior of the previous server (Flask's `app.run()` sets `threaded=True`, i.e. unbounded threads) while bounding it; the races below predate Waitress (the audio loop and the Mumble command thread already touched the playlist concurrently). Hardened since: auth bad-attempt accounting is serialized by a lock (exact counts, single ban entry); the once-per-peer proxy warning is guarded; `cache.free`/`free_and_delete` use atomic `pop`; mode switches go through `set_playlist_mode` (swap mutex spanning web workers and the `!mode` command), copy the old playlist under **its** lock, and **retire** it so a replaced playlist's in-flight validation thread stops before freeing shared cache/library state (`_check_valid` re-checks `retired` under the playlist lock); `remove()` counts duplicates inside the lock; web `post()` read-modify sequences (delete/play/insert-at-current) hold the playlist lock across the sequence. Accepted residual, all benign-or-rare: individual playlist calls are locked but multi-call sequences in the audio loop and Mumble command handlers can still interleave at call boundaries (wrappers are shared between old and new playlists, so effects are wrong-item-at-worst, not corruption); requests already in flight when an IP ban lands still complete; single unlocked reads of `current_index`/`len()` for display can be stale; bot playback flags (`is_pause`, `wait_for_ready`) are plain attributes. Serializing to one worker was rejected: it would let a slow upload or ZIP download block the whole interface, including status polling.
+
 ## Architecture
 
 ### Startup flow (`src/botamusique/main.py`)
@@ -135,7 +184,7 @@ Copy `configuration.example.ini` to `configuration.ini` and edit it. `configurat
 4. Loads the translation strings for the selected language from `src/botamusique/lang/<lang>.json`.
 5. Creates a `MusicCache` and optionally builds the directory cache.
 6. Creates the `MumbleBot` instance and registers all bot commands.
-7. Optionally starts the Flask web interface in a daemon thread.
+7. Optionally starts the web interface (embedded Waitress server) in a daemon thread.
 8. Enters `MumbleBot.loop()`, the main audio loop.
 
 ### Bot core (`src/botamusique/mumbleBot.py`)
@@ -165,9 +214,9 @@ Items go through states: `pending → validated → yes` (or `failed`). `MusicCa
 
 `BasePlaylist` is a Python `list` subclass with a `current_index`. Concrete implementations: `OneshotPlaylist`, `RepeatPlaylist`, `RandomPlaylist`, `AutoPlaylist`. Mode can be changed at runtime; `get_playlist()` converts between modes.
 
-### Web interface (`src/botamusique/interface.py`, `src/botamusique/web_auth.py`)
+### Web interface (`src/botamusique/interface.py`, `src/botamusique/web_auth.py`, `src/botamusique/web_server.py`)
 
-A Flask app served on a daemon thread. `WebInterface` (in `src/botamusique/interface.py`) is instantiated with the `MumbleBot` in `start_web_interface(addr, port, bot)` in `src/botamusique/main.py` and owns the bot reference (`self.bot`), the Flask app/blueprint, and the authenticator — no module-level mutable state. Routes are registered in `WebInterface._register_routes()`, wrapped with `self.auth.requires_auth(...)`; the current username is per-request state on `flask.g`, read via `web_auth.current_user()`. Authentication (password/token methods, bad-attempt counting, IP bans) lives in `WebAuthenticator` in `src/botamusique/web_auth.py`. Supports reverse-proxy deployment via `X-Script-Name` / `X-Scheme` / `X-Forwarded-Scheme` / `X-Forwarded-Proto` / `X-Real-IP` headers (`ReverseProxied` middleware). Scheme headers must contain one HTTP/HTTPS token and agree when combined; invalid or conflicting values from trusted proxies are rejected before authentication.
+A Flask app served on a daemon thread by an embedded Waitress server (issue #143; replaces the Werkzeug development server, unreleased at the time of writing). `WebInterface` (in `src/botamusique/interface.py`) is instantiated with the `MumbleBot` in `start_web_interface(addr, port, bot)` in `src/botamusique/main.py` and owns the bot reference (`self.bot`), the Flask app/blueprint, and the authenticator — no module-level mutable state. `WebInterface.create_server()` builds the Waitress server via `src/botamusique/web_server.py`: a bounded pool of `WEB_SERVER_THREADS` (4) worker threads, `clear_untrusted_proxy_headers=False` so `ReverseProxied` remains the sole forwarding-header authority, and a request-body limit derived from `max_upload_file_size`. Waitress does not log requests, so `WebAccessLogMiddleware` (same module) reproduces the Werkzeug access-log line on the `werkzeug` logger — original prefixed URI, post-`ReverseProxied` client IP, query-credential redaction via the existing filter. Real-socket characterization tests live in `tests/test_web_server.py`; re-run them when upgrading the pinned Waitress version. Routes are registered in `WebInterface._register_routes()`, wrapped with `self.auth.requires_auth(...)`; the current username is per-request state on `flask.g`, read via `web_auth.current_user()`. Authentication (password/token methods, bad-attempt counting, IP bans) lives in `WebAuthenticator` in `src/botamusique/web_auth.py`. Supports reverse-proxy deployment via `X-Script-Name` / `X-Scheme` / `X-Forwarded-Scheme` / `X-Forwarded-Proto` / `X-Real-IP` headers (`ReverseProxied` middleware). Scheme headers must contain one HTTP/HTTPS token and agree when combined; invalid or conflicting values from trusted proxies are rejected before authentication.
 
 ### Translation (`src/botamusique/constants.py`)
 
@@ -244,4 +293,4 @@ gone) and `uv run pytest tests/`.
 - **Config reading**: `bot.config.get(section, key)` / `bot.config.getboolean(...)`. The settings DB (`bot.db`) overrides config for user-changeable runtime settings (volume, ducking thresholds, etc.).
 - **`MusicCache` as item factory**: Construct items via `cache.get_item(type=..., ...)` or `cache.get_cached_wrapper_from_scrap(...)` rather than directly calling item constructors, so the cache stays consistent.
 - **Playlist / bot wiring**: `BasePlaylist` is created before `MumbleBot` with `send_channel_msg=None`, then wired after: `playlist.send_channel_msg = bot.send_channel_msg`.
-- **Thread safety**: The main audio loop runs on the main thread. Downloads run in daemon threads. The playlist uses `playlist_lock` (RLock) for concurrent access. The web interface runs on its own daemon thread and accesses shared state without locking (Flask's dev server is single-threaded by default).
+- **Thread safety**: The main audio loop runs on the main thread. Downloads run in daemon threads. The playlist uses `playlist_lock` (RLock) for concurrent access. The web interface is served by the embedded Waitress server in its own daemon thread (WebThread) with a bounded pool of 4 worker threads (`WEB_SERVER_THREADS` in `web_server.py`) and accesses shared state without locking — concurrency between web requests predates Waitress (Flask's `app.run()` is threaded by default); the known races are listed under Security notes.

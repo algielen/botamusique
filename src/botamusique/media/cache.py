@@ -167,14 +167,16 @@ class MusicCache(dict):
                 with contextlib.suppress(FileNotFoundError):
                     store.delete(name)
 
-            if item.id in self:
-                del self[item.id]
+            # pop with a default is a single atomic dict operation; the previous
+            # check-then-del could raise KeyError when two playlist objects
+            # (which hold different locks) freed the same id concurrently.
+            self.pop(item.id, None)
             self.music_db.delete_music(Condition().and_equal("id", item.id))
 
     def free(self, id: str) -> None:
-        if id in self:
-            self.log.debug(f"library: cache freed for item: {self[id].format_debug_string()}")
-            del self[id]
+        item = self.pop(id, None)
+        if item is not None:
+            self.log.debug(f"library: cache freed for item: {item.format_debug_string()}")
 
     def free_all(self) -> None:
         self.log.debug("library: all cache freed")

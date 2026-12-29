@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import logging
+import threading
 from configparser import ConfigParser
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -13,6 +14,8 @@ from botamusique import interface, util
 from botamusique.constants import load_lang
 from botamusique.interface import ReverseProxied
 from botamusique.localfiles import LocalFiles
+from botamusique.media.cache import CachedItemWrapper, MusicCache
+from botamusique.media.playlist import BasePlaylist, OneshotPlaylist
 from botamusique.web_auth import WebAuthenticator, redact_sensitive_data
 
 
@@ -639,3 +642,141 @@ def test_post_on_readonly_page_still_csrf_guarded(tmp_path):
     assert resp.status_code == 403
     with client2.session_transaction() as sess:
         assert "user" not in sess
+
+
+# ---------------------------------------------------------------------------
+# Concurrency: auth accounting and web handler playlist sequences
+# ---------------------------------------------------------------------------
+
+
+def run_concurrently(attempts, fn):
+    barrier = threading.Barrier(attempts)
+
+    def wrapped():
+        barrier.wait()
+        fn()
+
+    threads = [threading.Thread(target=wrapped) for _ in range(attempts)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+
+
+def test_bad_token_accounting_is_exact_under_concurrency(tmp_path):
+    bot, settings = make_bot(tmp_path, max_attempts=500)
+    grant_token(bot, settings)
+    web = make_web(bot)
+
+    def attempt():
+        login(web.app.test_client(), token="wrong")
+
+    run_concurrently(20, attempt)
+
+    # Every failed attempt must be counted exactly once; without the auth
+    # lock, concurrent read-modify-write cycles lose increments.
+    assert web.auth.bad_access_count == {"127.0.0.1": 20}
+    assert web.auth.banned_ip == []
+
+
+def test_bad_password_accounting_is_exact_under_concurrency(tmp_path):
+    bot, _ = make_bot(tmp_path, auth_method="password", max_attempts=500)
+    auth = WebAuthenticator(bot)
+
+    def attempt():
+        auth._bad_password_attempt("203.0.113.5", "alice")
+
+    run_concurrently(20, attempt)
+
+    assert auth.bad_access_count == {"203.0.113.5": 20}
+    assert auth.banned_ip == []
+
+
+def test_ban_is_recorded_once_under_concurrency(tmp_path):
+    bot, settings = make_bot(tmp_path, max_attempts=3)
+    grant_token(bot, settings)
+    web = make_web(bot)
+
+    def attempt():
+        login(web.app.test_client(), token="wrong")
+
+    run_concurrently(10, attempt)
+
+    # The ban threshold was crossed and recorded exactly once (no duplicate
+    # appends from racing requests); requests that arrived after the ban
+    # abort before accounting, so the count is between threshold and attempts.
+    assert web.auth.banned_ip == ["127.0.0.1"]
+    assert 4 <= web.auth.bad_access_count["127.0.0.1"] <= 10
+    # A banned client is rejected even with a valid token.
+    assert login(web.app.test_client(), token="secrettoken").status_code == 403
+
+
+def stub_bot_for_post(bot, tmp_path, monkeypatch):
+    """Give a make_bot mock the real collaborators post() sequences need."""
+    monkeypatch.setattr(BasePlaylist, "async_validate", lambda self: None)
+    bot.send_channel_msg = lambda msg: None
+    bot.is_pause = True
+    bot.playhead = 0
+    bot.volume_helper = SimpleNamespace(plain_volume_set=0.5)
+    bot.get_version = lambda: "test"
+    bot.config.set("bot", "tmp_folder", str(tmp_path))
+    cache = MusicCache(bot.music_db, bot.db, bot.config, bot.music_folder)
+    bot.cache = cache
+    return cache
+
+
+def add_radio_wrapper(cache, make_radio_item, url):
+    item = make_radio_item(url=url)
+    cache[item.id] = item
+    return CachedItemWrapper(cache, item.id, item.type, "alice")
+
+
+def test_mode_switch_action_swaps_playlist_and_retires_old(
+    tmp_path, monkeypatch, make_radio_item
+):
+    bot, settings = make_bot(tmp_path)
+    grant_token(bot, settings)
+    cache = stub_bot_for_post(bot, tmp_path, monkeypatch)
+    wrapper = add_radio_wrapper(cache, make_radio_item, "http://example.com/a")
+    old = OneshotPlaylist(cache, bot.db, bot.music_db, bot.config, None)
+    old.append(wrapper)
+    bot.playlist = old
+    web = make_web(bot)
+    client = web.app.test_client()
+    assert login(client).status_code == 200
+
+    resp = client.post(
+        "/post", data={"action": "repeat"}, headers={"Origin": "http://localhost"}
+    )
+
+    assert resp.status_code == 200
+    assert bot.playlist is not old
+    assert bot.playlist.mode == "repeat"
+    assert old.retired is True
+    assert list(bot.playlist) == [wrapper]
+
+
+def test_delete_music_action_removes_requested_item(
+    tmp_path, monkeypatch, make_radio_item
+):
+    bot, settings = make_bot(tmp_path)
+    grant_token(bot, settings)
+    cache = stub_bot_for_post(bot, tmp_path, monkeypatch)
+    w1 = add_radio_wrapper(cache, make_radio_item, "http://example.com/a")
+    w2 = add_radio_wrapper(cache, make_radio_item, "http://example.com/b")
+    pl = OneshotPlaylist(cache, bot.db, bot.music_db, bot.config, None)
+    pl.append(w1)
+    pl.append(w2)
+    bot.playlist = pl
+    web = make_web(bot)
+    client = web.app.test_client()
+    assert login(client).status_code == 200
+
+    resp = client.post(
+        "/post", data={"delete_music": "0"}, headers={"Origin": "http://localhost"}
+    )
+
+    assert resp.status_code == 200
+    assert list(pl) == [w2]
+    assert w1.id not in cache  # last reference freed by remove()
+    assert w2.id in cache

@@ -1,5 +1,6 @@
 import json
 import logging
+import threading
 from collections.abc import Callable
 from functools import wraps
 from typing import Any
@@ -139,6 +140,10 @@ class WebAuthenticator:
         self.bot = bot
         self.bad_access_count: dict[str, int] = {}
         self.banned_ip: list[str] = []
+        # Serializes the bad-attempt accounting below: without it, concurrent
+        # failed logins read the same counter and write back the same value,
+        # losing increments and delaying (or doubling) the IP ban.
+        self._auth_lock = threading.Lock()
 
     def _set_identity(self, key: str, record: dict[str, Any] | None = None) -> None:
         if not has_app_context():
@@ -228,26 +233,27 @@ class WebAuthenticator:
 
     def _bad_password_attempt(self, remote_addr: str, username: str) -> None:
         bot = self.bot
-        if remote_addr in self.bad_access_count:
-            self.bad_access_count[remote_addr] += 1
-            log.info(
-                "web: failed login attempt, user: %s, from ip %s. %s attempts.",
-                username,
-                remote_addr,
-                self.bad_access_count[remote_addr],
-            )
-            if self.bad_access_count[remote_addr] > bot.config.getint(
-                "webinterface", "max_attempts", fallback=10
-            ):
-                self.banned_ip.append(remote_addr)
-                log.info("web: access banned for %s", remote_addr)
-        else:
-            self.bad_access_count[remote_addr] = 1
-            log.info(
-                "web: failed login attempt, user: %s, from ip %s.",
-                username,
-                remote_addr,
-            )
+        with self._auth_lock:
+            if remote_addr in self.bad_access_count:
+                self.bad_access_count[remote_addr] += 1
+                log.info(
+                    "web: failed login attempt, user: %s, from ip %s. %s attempts.",
+                    username,
+                    remote_addr,
+                    self.bad_access_count[remote_addr],
+                )
+                if self.bad_access_count[remote_addr] > bot.config.getint(
+                    "webinterface", "max_attempts", fallback=10
+                ) and remote_addr not in self.banned_ip:
+                    self.banned_ip.append(remote_addr)
+                    log.info("web: access banned for %s", remote_addr)
+            else:
+                self.bad_access_count[remote_addr] = 1
+                log.info(
+                    "web: failed login attempt, user: %s, from ip %s.",
+                    username,
+                    remote_addr,
+                )
 
     def _need_token(self) -> str:
         bot = self.bot
@@ -360,21 +366,22 @@ class WebAuthenticator:
                         remote_addr,
                     )
 
-            if remote_addr in self.bad_access_count:
-                self.bad_access_count[remote_addr] += 1
-                log.info(
-                    "web: bad token from ip %s, %s attempts",
-                    remote_addr,
-                    self.bad_access_count[remote_addr],
-                )
-                if self.bad_access_count[remote_addr] > bot.config.getint(
-                    "webinterface", "max_attempts"
-                ):
-                    self.banned_ip.append(remote_addr)
-                    log.info("web: access banned for %s", remote_addr)
-            else:
-                self.bad_access_count[remote_addr] = 1
-                log.info("web: bad token from ip %s.", remote_addr)
+            with self._auth_lock:
+                if remote_addr in self.bad_access_count:
+                    self.bad_access_count[remote_addr] += 1
+                    log.info(
+                        "web: bad token from ip %s, %s attempts",
+                        remote_addr,
+                        self.bad_access_count[remote_addr],
+                    )
+                    if self.bad_access_count[remote_addr] > bot.config.getint(
+                        "webinterface", "max_attempts"
+                    ) and remote_addr not in self.banned_ip:
+                        self.banned_ip.append(remote_addr)
+                        log.info("web: access banned for %s", remote_addr)
+                else:
+                    self.bad_access_count[remote_addr] = 1
+                    log.info("web: bad token from ip %s.", remote_addr)
 
         return self._need_token()
 

@@ -1,6 +1,6 @@
 [project]
 name = "botamusique"
-version = "8.14.2"
+version = "8.15.0"
 description = "Bot to play youtube / soundcloud / radio / local music on Mumble (using pymumble)"
 readme = "README.md"
 requires-python = ">=3.14"
@@ -17,6 +17,10 @@ dependencies = [
     "filetype>=1.2.0",
     "requests>=2.34.2",
     "werkzeug>=3.1.9",
+    # Pinned: Waitress proxy-header defaults are security-significant
+    # (clear_untrusted_proxy_headers); re-run the real-socket proxy tests
+    # from tests/test_web_server.py when upgrading (issue #143).
+    "waitress==3.0.2",
     "yt-dlp[default]>=2026.11.23",
     "ty>=0.0.109",
     "regex>=2026.12.2",
@@ -57,6 +61,11 @@ exclude = [
 [tool.botamusique.build]
 bootswatch_version = "5.3.8"
 
+[tool.pytest.ini_options]
+markers = [
+    "e2e: local-only end-to-end tests (murmur container + bot subprocess); run with BAM_E2E=1",
+]
+
 [tool.ruff]
 # Generated files (protoc / mypy-protobuf output, see AGENTS.md "Protobuf
 # regeneration"); linting them only produces style noise and regeneration
@@ -70,6 +79,7 @@ select = ["E4", "E7", "E9", "F", "I", "UP", "B", "SIM", "C4", "RUF"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/conftest.py" = ["E402"] # sys.path setup must precede the imports.
+"tests/e2e/conftest.py" = ["E402"] # sys.path setup must precede the imports.
 
 [dependency-groups]
 build = [
