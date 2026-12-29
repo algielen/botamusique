@@ -1504,15 +1504,7 @@ def cmd_mode(
         bot.send_msg(tr("unknown_mode", mode=escape(parameter)), text)
     else:
         bot.db.set("playlist", "playback_mode", parameter)
-        bot.playlist = playlist.get_playlist(
-            parameter,
-            bot.cache,
-            bot.db,
-            bot.music_db,
-            bot.config,
-            bot.send_channel_msg,
-            bot.playlist,
-        )
+        playlist.set_playlist_mode(bot, parameter)
         log.info(f"command: playback mode changed to {parameter}.")
         bot.send_msg(
             tr(

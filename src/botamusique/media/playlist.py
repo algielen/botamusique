@@ -35,10 +35,6 @@ def max_playlist_items(config: ConfigParser) -> int:
 
 
 def get_playlist(mode: str, cache: MusicCache, settings_db: SettingsDatabase, music_db: MusicDatabase, config: ConfigParser, send_channel_msg: SendMsgCallback | None, _list: BasePlaylist | None = None, _index: int | None = None) -> BasePlaylist:
-    index = -1
-    if _list and _index is None:
-        index = _list.current_index
-
     if _list is None:
         if mode == "one-shot":
             return OneshotPlaylist(cache, settings_db, music_db, config, send_channel_msg)
@@ -48,16 +44,56 @@ def get_playlist(mode: str, cache: MusicCache, settings_db: SettingsDatabase, mu
             return RandomPlaylist(cache, settings_db, music_db, config, send_channel_msg)
         elif mode == "autoplay":
             return AutoPlaylist(cache, settings_db, music_db, config, send_channel_msg)
-    else:
+        raise
+
+    # Rebind path. Copy the old playlist while holding ITS lock so a
+    # concurrent audio-loop operation cannot interleave with the copy
+    # (OneshotPlaylist.from_list pops items off the old list and
+    # RandomPlaylist.from_list shuffles it in place). Then retire the old
+    # object so its in-flight validation thread stops before touching shared
+    # cache/library state (_check_valid re-checks `retired` under this same
+    # lock). The new object re-validates all copied items itself, so no
+    # validation work is lost.
+    with _list.playlist_lock:
+        index = -1
+        if _list and _index is None:
+            index = _list.current_index
         if mode == "one-shot":
-            return OneshotPlaylist(cache, settings_db, music_db, config, send_channel_msg).from_list(_list, index)
+            new_list = OneshotPlaylist(cache, settings_db, music_db, config, send_channel_msg).from_list(_list, index)
         elif mode == "repeat":
-            return RepeatPlaylist(cache, settings_db, music_db, config, send_channel_msg).from_list(_list, index)
+            new_list = RepeatPlaylist(cache, settings_db, music_db, config, send_channel_msg).from_list(_list, index)
         elif mode == "random":
-            return RandomPlaylist(cache, settings_db, music_db, config, send_channel_msg).from_list(_list, index)
+            new_list = RandomPlaylist(cache, settings_db, music_db, config, send_channel_msg).from_list(_list, index)
         elif mode == "autoplay":
-            return AutoPlaylist(cache, settings_db, music_db, config, send_channel_msg).from_list(_list, index)
-    raise
+            new_list = AutoPlaylist(cache, settings_db, music_db, config, send_channel_msg).from_list(_list, index)
+        else:
+            raise
+        _list.retired = True
+    return new_list
+
+
+# Serializes mode switches across all callers (web workers and the Mumble
+# command thread) so two concurrent rebinds cannot orphan each other's
+# validation threads or interleave their copies of the old playlist.
+_swap_lock = threading.Lock()
+
+
+def set_playlist_mode(bot, mode: str) -> None:
+    """Atomically replace bot.playlist with a playlist of the given mode.
+
+    The swap mutex spans the whole read-copy-assign sequence; get_playlist
+    additionally holds the old playlist's lock while copying and retires it.
+    """
+    with _swap_lock:
+        bot.playlist = get_playlist(
+            mode,
+            bot.cache,
+            bot.db,
+            bot.music_db,
+            bot.config,
+            bot.send_channel_msg,
+            bot.playlist,
+        )
 
 
 class BasePlaylist(list):
@@ -83,6 +119,11 @@ class BasePlaylist(list):
         self.validating_thread_lock = threading.Lock()
         self.playlist_lock = threading.RLock()
         self._restoring = False
+        # Set when a mode switch replaces this object (see get_playlist).
+        # The in-flight validation thread must then stop before touching
+        # shared cache/library state: the replacement playlist holds the same
+        # item wrappers and re-validates them itself.
+        self.retired = False
 
     def _check_capacity(self, additional: int) -> None:
         if self._restoring:
@@ -188,15 +229,17 @@ class BasePlaylist(list):
                 # become -1 ("before start"), which every next() handles.
                 self.current_index -= 1
 
-        # reference counter
-        counter = 0
-        for wrapper in self:
-            if wrapper.id == removed.id:
-                counter += 1
+            # Reference counter, inside the lock: a concurrent append of the
+            # same wrapper must not be missed, or the item would be freed
+            # from the shared cache while another playlist still references it.
+            counter = 0
+            for wrapper in self:
+                if wrapper.id == removed.id:
+                    counter += 1
 
-        if counter == 0:
-            self.cache.free(removed.id)
-        return removed
+            if counter == 0:
+                self.cache.free(removed.id)
+            return removed
 
     def remove_by_id(self, id: str) -> None:
         # Remove from the end so earlier removals cannot invalidate the
@@ -290,6 +333,10 @@ class BasePlaylist(list):
         self.validating_thread_lock.acquire()
         try:
             while len(self.pending_items) > 0:
+                if self.retired:
+                    # Replaced by a mode switch; the new playlist re-validates
+                    # the copied items itself. Stop before touching shared state.
+                    break
                 item = self.pending_items.pop()
                 try:
                     item.item()
@@ -306,19 +353,28 @@ class BasePlaylist(list):
                 try:
                     item.validate()
                 except ValidationFailedError as e:
-                    self.log.debug("playlist: validating failed.")
+                    # The retired re-check happens under playlist_lock, the same
+                    # lock get_playlist holds while retiring this object, so a
+                    # retiring rebind and this failure handling cannot interleave.
+                    with self.playlist_lock:
+                        if self.retired:
+                            break
+                        self.log.debug("playlist: validating failed.")
+                        self.remove_by_id(item.id)
+                        self.cache.free_and_delete(item.id)
                     if e.msg:
                         self.send_channel_msg(e.msg)
-                    self.remove_by_id(item.id)
-                    self.cache.free_and_delete(item.id)
                     continue
                 except Exception:
                     # Remote metadata parsers must not permanently kill the
                     # validation worker or leave its lock held.  Drop the bad
                     # item and keep serving subsequent playlist additions.
                     self.log.exception("playlist: unexpected validation failure")
-                    self.remove_by_id(item.id)
-                    self.cache.free_and_delete(item.id)
+                    with self.playlist_lock:
+                        if self.retired:
+                            break
+                        self.remove_by_id(item.id)
+                        self.cache.free_and_delete(item.id)
                     continue
 
                 if item.version > ver:
