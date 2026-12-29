@@ -596,3 +596,46 @@ def test_access_log_filter_redacts_legacy_query_credentials():
     assert 'secrettoken' not in message
     assert 'token=<redacted>' in message
     assert 'safe=value' in message
+
+
+def test_token_form_login_posts_back_to_current_page(tmp_path):
+    """Regression: the login form (action=".", method="post") posts to the page
+    that rendered it. Those routes must accept POST, or routing answers 405
+    before auth runs (broken since the form switched from GET to POST)."""
+    bot, settings = make_bot(tmp_path)
+    grant_token(bot, settings)
+    client = make_client(bot)
+
+    resp = client.get("/")
+    assert resp.status_code == 200
+    assert b"token_input" in resp.data  # the login form
+
+    resp = client.post(
+        "/", data={"token": "secrettoken"}, headers={"Origin": "http://localhost"}
+    )
+    assert resp.status_code == 200
+    assert "Set-Cookie" in resp.headers
+    assert b"token_input" not in resp.data  # full UI, not the login form
+    with client.session_transaction() as sess:
+        assert sess["user"] == "id:7"
+
+
+def test_post_on_readonly_page_still_csrf_guarded(tmp_path):
+    """Allowing POST on read-only pages must not bypass the CSRF gate."""
+    bot, settings = make_bot(tmp_path)
+    grant_token(bot, settings)
+
+    # Authenticated session + cross-origin POST -> 403.
+    client = make_client(bot)
+    assert login(client).status_code == 200
+    resp = client.post("/", headers={"Origin": "https://evil.example"})
+    assert resp.status_code == 403
+
+    # Cross-origin token submit -> 403 and no session minted.
+    client2 = make_client(bot)
+    resp = client2.post(
+        "/", data={"token": "secrettoken"}, headers={"Origin": "https://evil.example"}
+    )
+    assert resp.status_code == 403
+    with client2.session_transaction() as sess:
+        assert "user" not in sess

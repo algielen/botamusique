@@ -273,14 +273,17 @@ class WebInterface:
         self.app.register_blueprint(self.bp)
 
     def _register_routes(self) -> None:
+        # Read-only pages also accept POST: the token login form posts back to
+        # the page it is rendered on (action="."), and requires_auth's CSRF
+        # gate guards every POST uniformly, so this adds no unguarded surface.
         self.bp.add_url_rule(
-            "/", "index", self.auth.requires_auth(self.index), methods=["GET"]
+            "/", "index", self.auth.requires_auth(self.index), methods=["GET", "POST"]
         )
         self.bp.add_url_rule(
             "/playlist",
             "playlist",
             self.auth.requires_auth(self.playlist),
-            methods=["GET"],
+            methods=["GET", "POST"],
         )
         self.bp.add_url_rule(
             "/post", "post", self.auth.requires_auth(self.post), methods=["POST"]
@@ -289,7 +292,7 @@ class WebInterface:
             "/library/info",
             "library_info",
             self.auth.requires_auth(self.library_info),
-            methods=["GET"],
+            methods=["GET", "POST"],
         )
         self.bp.add_url_rule(
             "/library",
@@ -304,7 +307,7 @@ class WebInterface:
             "/download",
             "download",
             self.auth.requires_auth(self.download),
-            methods=["GET"],
+            methods=["GET", "POST"],
         )
 
     def init_proxy(self) -> None:
