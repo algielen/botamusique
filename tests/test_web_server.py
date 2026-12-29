@@ -45,15 +45,28 @@ class ServerHarness:
         self.host = host
         self.server = web.create_server(host, 0)
         self.port = self.server.effective_port
+        self._stopping = False
         self.thread = threading.Thread(
-            target=self.server.run, name="test-web-server", daemon=True
+            target=self._run, name="test-web-server", daemon=True
         )
+
+    def _run(self):
+        try:
+            self.server.run()
+        except OSError:
+            # __exit__ closes the listening socket while the asyncore loop is
+            # blocked in select() on it; on Windows that raises WinError 10038
+            # inside server.run(). Production never closes the server mid-run,
+            # so only swallow the error when we are the ones tearing down.
+            if not self._stopping:
+                raise
 
     def __enter__(self):
         self.thread.start()
         return self
 
     def __exit__(self, *exc_info):
+        self._stopping = True
         self.server.close()
         self.server.task_dispatcher.shutdown()
         self.thread.join(timeout=10)
@@ -576,3 +589,48 @@ def test_waitress_worker_threads_are_daemon(web):
         ]
         assert waitress_threads
         assert all(t.daemon for t in waitress_threads)
+
+
+def test_token_form_login_flow_over_real_socket(web):
+    """End-to-end regression for the login-form 405: GET the page, post the
+    token back to the same URL (form action="."), land on the full UI with a
+    session cookie. Routing used to answer 405 before auth ran."""
+    with ServerHarness(web) as srv:
+        host = f"127.0.0.1:{srv.port}"
+        status, _, body = srv.request(
+            "GET", "/", headers={"Host": host, "Connection": "close"}
+        )
+        assert status == 200
+        assert b"token_input" in body  # the login form
+
+        status, headers, body = srv.request(
+            "POST",
+            "/",
+            headers={
+                "Host": host,
+                "Origin": f"http://{host}",
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Connection": "close",
+            },
+            body=f"token={TOKEN}",
+        )
+    assert status == 200
+    assert "Set-Cookie" in headers
+    assert b"token_input" not in body  # full UI, not the login form
+
+
+def test_access_log_timestamp_uses_local_time():
+    """Regression: the access log formatted timestamps with time.gmtime(),
+    running one hour behind the rest of the bot log (which uses local time)."""
+    from botamusique.web_server import _MONTHS, _log_date_time_string
+
+    def fmt(t):
+        return (
+            f"{t.tm_mday:02d}/{_MONTHS[t.tm_mon - 1]}/{t.tm_year:04d} "
+            f"{t.tm_hour:02d}:{t.tm_min:02d}:{t.tm_sec:02d}"
+        )
+
+    before = time.localtime()
+    stamp = _log_date_time_string()
+    after = time.localtime()
+    assert stamp in (fmt(before), fmt(after))

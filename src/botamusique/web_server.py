@@ -53,8 +53,9 @@ _MONTHS = (
 
 
 def _log_date_time_string() -> str:
-    """Access-log timestamp in Werkzeug's format (GMT, locale-independent)."""
-    year, month, day, hh, mm, ss, *_ = time.gmtime()
+    """Access-log timestamp in Werkzeug's format, in local time so it lines
+    up with the rest of the bot log (month names stay locale-independent)."""
+    year, month, day, hh, mm, ss, *_ = time.localtime()
     return f"{day:02d}/{_MONTHS[month - 1]}/{year:04d} {hh:02d}:{mm:02d}:{ss:02d}"
 
 
