@@ -40,6 +40,45 @@ uv run pytest tests/test_crypto.py
 
 ```
 
+### End-to-end tests (local only, not in CI)
+
+`tests/e2e/` starts real infrastructure around the working-tree code: a murmur
+server in a `wslc` container (ephemeral loopback port), the bot as a subprocess
+(`python -m botamusique.main` with `PYTHONPATH=src`, so the working tree is
+tested, not a stale installed wheel), and a pymumble client that registers
+itself on the server with a generated certificate. Scenarios cover: bot
+connect/channel join, chat commands with responses, audio received by a client
+(frame count + signal strength, silence after `!stop`), the `!web` token flow
+with real HTTP login + REST reads, cross-checks between Mumble-side and web-side
+state, and playlist persistence across a bot restart (via the admin `!kill`
+command, which runs the clean exit path that saves the playlist).
+
+```bash
+BAM_E2E=1 uv run pytest tests/e2e -v
+```
+
+Requirements: `wslc` on PATH (the `mumblevoip/mumble-server:latest` image is
+pulled on first run). Takes ~40-60 s. Without `BAM_E2E=1` the module skips, so
+plain `uv run pytest tests/` and CI are unaffected. Notes encoded in the
+harness (`tests/e2e/e2e_harness.py`):
+
+- The pymumble client must call `set_receive_sound(True)` **before** `start()`
+  (sound queues are built per user at construction time).
+- murmur only accepts self-registration from clients presenting a certificate,
+  and the bot's `!web` flow requires a registered identity — the fixture
+  generates a cert and self-registers (user_id 1 on a fresh server, which the
+  generated config uses as `admin = id:1`).
+- The container raises murmur's per-user rate limits (`messageburst`,
+  `messagelimit`, `bandwidth`): at murmur's defaults the server silently
+  ignores a user's packets for some time once hit, which drops the bot's
+  command responses in bursts or right after startup. The defaults apply to
+  real deployments too. `E2EUser.warm_up()` additionally probes with `!version`
+  until responses flow and leaves a clean message queue.
+- After `!stop`, adding a file does not auto-resume playback; tests use
+  `!play 1` to start playback deterministically.
+- Large bot responses (e.g. `!help`, ~4 KB) can arrive with a multi-second
+  delay; tests use short-response commands.
+
 ### Web Frontend (Python)
 
 Build assets in one step. No Node.js required.
