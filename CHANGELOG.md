@@ -4,6 +4,12 @@ All notable changes to this fork of [azlux/botamusique](https://github.com/azlux
 The fork point is upstream commit `2760a14` (2024-05-14); the first fork release is 8.0.0.
 Versions correspond to the git tags; the current version is aligned with `version` in `pyproject.toml`.
 
+## [v8.14.2] - 2026-12-29
+
+- **Web login fix:** submitting the token login form returned 405 Method Not Allowed — the form posts back to the page that rendered it, and those read-only routes were GET-only. They now accept POST (the CSRF gate is unchanged), so submitting the form signs you in and renders the interface; the token still never appears in URLs.
+- **Cache path robustness:** download, cache and ZIP paths are built with `os.path.join` instead of string concatenation, so `tmp_folder` no longer needs a trailing separator — a missing one previously sent downloads outside the cache directory (e.g. `.../tmp<id>` next to `tmp/`). Items restored from the library database whose stored cache path lies outside `tmp_folder` — left by an older configuration or by another deployment sharing the database — are treated as not cached and re-downloaded or re-streamed instead of failing at launch with "Download is outside the cache".
+- **Playlist item restore:** `PlaylistURLItem.from_dict` now initializes `pipe_mode`; previously a playlist item restored from the library database crashed with `AttributeError` as soon as validation touched the missing attribute.
+
 ## [v8.14.1] - 2026-12-26
 
 - **Proxy compatibility:** trusted reverse proxies can now use `X-Forwarded-Proto` and `X-Forwarded-Scheme` alongside legacy `X-Scheme`. Every supplied scheme header must contain one HTTP/HTTPS token and all values must agree; invalid or conflicting values from trusted proxies receive 400 before authentication, while headers from untrusted peers remain ignored. Origin rejection logs now redact hostnames and credentials and include scheme/port/host-match diagnostics.

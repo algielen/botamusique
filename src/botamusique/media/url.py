@@ -18,6 +18,7 @@ from botamusique import util
 from botamusique.constants import tr_cli as tr
 from botamusique.database import SettingsDatabase
 from botamusique.image_policy import ArtworkRejected, open_image, read_response_limited
+from botamusique.localfiles import cache_location
 from botamusique.media.item import (
     BaseItem,
     PreparationFailedError,
@@ -37,6 +38,24 @@ from botamusique.util import format_time
 log = logging.getLogger("bot")
 
 
+def _normalize_cached_path(path: str | None, tmp_folder: str, item_id: str) -> str:
+    """Cache path for an item restored from the database.
+
+    A stored path outside tmp_folder -- left by an older configuration or by
+    another deployment sharing this database -- can never be opened: launch
+    refuses it with UnsafePath. Fall back to the canonical cache location so
+    validate()/prepare() see a missing file and re-download or re-stream
+    instead of failing at playback.
+    """
+    if path:
+        try:
+            cache_location(tmp_folder, path)
+            return path
+        except (ValueError, OSError):
+            pass  # UnsafePath (a ValueError): outside the cache or invalid
+    return os.path.join(tmp_folder, item_id)
+
+
 class URLItem(BaseItem):
     def __init__(self, url: str, temp_folder: str, config: ConfigParser, settings_db: SettingsDatabase):
         super().__init__()
@@ -48,7 +67,7 @@ class URLItem(BaseItem):
         self.title = ""
         self.duration = 0
         self.id = self.generate_id(self.url)
-        self.path = temp_folder + self.id
+        self.path = os.path.join(temp_folder, self.id)
         self.thumbnail = ""
         self.keywords = ""
         self.downloading = False
@@ -76,6 +95,7 @@ class URLItem(BaseItem):
         instance = cls.__new__(cls)
         BaseItem.__init__(instance)
         instance._load_base_from_dict(d)
+        instance.path = _normalize_cached_path(instance.path, tmp_folder, instance.id)
         instance.validating_lock = threading.Lock()
         instance.temp_folder = tmp_folder
         instance.config = config
@@ -664,7 +684,7 @@ class URLItem(BaseItem):
         util.clear_tmp_folder(self.temp_folder, self.config.getint('bot', 'tmp_folder_max_size'))
 
         self.downloading = True
-        base_path = self.temp_folder + self.id
+        base_path = os.path.join(self.temp_folder, self.id)
         save_path = base_path
 
         # Download only if music is not existed
@@ -716,7 +736,7 @@ class URLItem(BaseItem):
             return
         self._check_policy_for_preparation()
         util.clear_tmp_folder(self.temp_folder, self.config.getint('bot', 'tmp_folder_max_size'))
-        base_path = self.temp_folder + self.id
+        base_path = os.path.join(self.temp_folder, self.id)
         self.log.info("url: background cache download of %s", self.url)
         try:
             with youtube_dl.YoutubeDL(self._download_ydl_opts(base_path)) as ydl:

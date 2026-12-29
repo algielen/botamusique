@@ -74,12 +74,12 @@ def zipdir(
     config: ConfigParser,
     zipname_prefix: str | None = None,
 ) -> str:
-    zipname = temp_folder
+    name = ""
     if zipname_prefix and "../" not in zipname_prefix:
-        zipname += zipname_prefix.strip().replace("/", "_") + "_"
+        name += zipname_prefix.strip().replace("/", "_") + "_"
 
     _hash = hashlib.sha1(str(files).encode()).hexdigest()
-    zipname += _hash + ".zip"
+    zipname = os.path.join(temp_folder, name + _hash + ".zip")
 
     if os.path.exists(zipname):
         return zipname
