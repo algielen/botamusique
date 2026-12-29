@@ -4,6 +4,12 @@ All notable changes to this fork of [azlux/botamusique](https://github.com/azlux
 The fork point is upstream commit `2760a14` (2024-05-14); the first fork release is 8.0.0.
 Versions correspond to the git tags; the current version is aligned with `version` in `pyproject.toml`.
 
+## [Unreleased]
+
+- **Production web server:** the web interface is now served by an embedded [Waitress](https://docs.pylonsproject.org/projects/waitress/) server (pinned) instead of the Werkzeug development server, running in the existing web thread with a bounded pool of 4 worker threads. Proxy-header handling, authentication, CSRF protection, and access-log format/redaction are unchanged; the server also rejects request bodies above `max_upload_file_size` plus 1 MiB of multipart headroom with 413. The only visible differences are the `Server` response header and the startup log line. See [issue #143](https://github.com/algielen/botamusique/issues/143).
+- **Concurrency hardening:** auth bad-attempt counting is serialized (exact counts, single ban entry), playlist mode switches copy and retire the old playlist under its lock so a replaced playlist's validation thread cannot free shared cache or library state, and web playlist read-modify sequences hold the playlist lock. Remaining known interleavings are documented in AGENTS.md.
+- **Access-log timezone:** the Waitress access-log middleware formatted timestamps in UTC, so web access lines ran one hour behind the rest of the bot log (local time). They now use local time, matching the Werkzeug behavior the middleware reproduces; month names stay locale-independent.
+
 ## [v8.14.2] - 2026-12-29
 
 - **Web login fix:** submitting the token login form returned 405 Method Not Allowed — the form posts back to the page that rendered it, and those read-only routes were GET-only. They now accept POST (the CSRF gate is unchanged), so submitting the form signs you in and renders the interface; the token still never appears in URLs.
