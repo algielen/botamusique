@@ -9,7 +9,7 @@ import yt_dlp as youtube_dl
 from botamusique.constants import tr_cli as tr
 from botamusique.database import SettingsDatabase
 from botamusique.media.item import BaseItem
-from botamusique.media.url import URLItem
+from botamusique.media.url import URLItem, _normalize_cached_path
 from botamusique.url_policy import (
     URLPolicyError,
     canonicalize_url,
@@ -101,6 +101,7 @@ class PlaylistURLItem(URLItem):
         instance = cls.__new__(cls)
         BaseItem.__init__(instance)
         instance._load_base_from_dict(d)
+        instance.path = _normalize_cached_path(instance.path, tmp_folder, instance.id)
         # URLItem fields
         instance.validating_lock = threading.Lock()
         instance.temp_folder = tmp_folder

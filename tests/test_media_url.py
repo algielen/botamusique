@@ -1,5 +1,6 @@
 """Tests for URLItem error reporting, incl. DRM-protected content."""
 
+import os
 from configparser import ConfigParser
 from unittest.mock import MagicMock, patch
 
@@ -803,3 +804,58 @@ def test_validate_on_multi_dub_video_selects_original_track():
     assert item.audio_format_id == "251-18"
     assert item.stream_vod is True
     assert item.stream_url == "https://example.com/251-18.webm"
+
+
+def test_cache_path_uses_join_without_trailing_separator():
+    """Regression: cache paths were built by string concatenation, so a
+    tmp_folder without a trailing separator produced mangled paths outside
+    the cache directory."""
+    item = make_item()
+    no_sep = URLItem(item.url, "/tmp/botamusique_test", item.config, item.settings_db)
+    assert no_sep.path == os.path.join("/tmp/botamusique_test", no_sep.id)
+    with_sep = URLItem(item.url, "/tmp/botamusique_test/", item.config, item.settings_db)
+    assert with_sep.path == "/tmp/botamusique_test/" + with_sep.id
+
+
+def test_from_dict_preserves_cache_path_inside_tmp_folder():
+    item = make_item()
+    d = item.to_dict()
+    d["path"] = os.path.join("/tmp/botamusique_test/", item.id)
+    restored = URLItem.from_dict(d, "/tmp/botamusique_test/", item.config, item.settings_db)
+    assert restored.path == d["path"]
+
+
+def test_from_dict_normalizes_foreign_cache_path():
+    """A stored path outside tmp_folder (old config, or another deployment
+    sharing the database) is unusable; restore falls back to the canonical
+    cache path so the item is treated as not downloaded."""
+    item = make_item()
+    d = item.to_dict()
+    d["path"] = os.path.join("/tmp/somewhere_else/", item.id)
+    restored = URLItem.from_dict(d, "/tmp/botamusique_test/", item.config, item.settings_db)
+    assert restored.path == os.path.join("/tmp/botamusique_test/", item.id)
+
+
+def test_from_dict_normalizes_missing_cache_path():
+    item = make_item()
+    d = item.to_dict()
+    d["path"] = None
+    restored = URLItem.from_dict(d, "/tmp/botamusique_test/", item.config, item.settings_db)
+    assert restored.path == os.path.join("/tmp/botamusique_test/", item.id)
+
+
+def test_foreign_cache_path_self_heals_via_is_ready(tmp_path):
+    """End to end at item level: a restored item whose stored path is foreign
+    is treated as not cached, so the bot re-downloads instead of failing at
+    launch with UnsafePath."""
+    folder = str(tmp_path) + os.sep
+    item = make_item()
+    fresh = URLItem("https://soundcloud.com/artist/other-track", folder, item.config, item.settings_db)
+    d = fresh.to_dict()
+    d["ready"] = "yes"
+    d["path"] = os.path.join(str(tmp_path.parent), "outside", fresh.id)
+    restored = URLItem.from_dict(d, folder, item.config, item.settings_db)
+    assert restored.path == os.path.join(folder, fresh.id)
+    assert not os.path.exists(restored.path)
+    assert restored.is_ready() is False
+    assert restored.ready == "validated"

@@ -1,9 +1,10 @@
 """Anchored tmp-cache cleanup (util.clear_tmp_folder / get_size_folder)."""
 import os
+from configparser import ConfigParser
 
 import pytest
 
-from botamusique.util import clear_tmp_folder, get_size_folder
+from botamusique.util import clear_tmp_folder, get_size_folder, zipdir
 
 MB = 1024 * 1024
 
@@ -114,3 +115,19 @@ def test_solve_filepath_returns_absolute_missing_path_unchanged(tmp_path):
     assert os.path.isabs(missing)
     assert not os.path.exists(missing)
     assert util_solve_filepath(missing) == missing
+
+
+def test_zipdir_places_archive_inside_tmp_folder_without_trailing_separator(tmp_path):
+    """Regression: zipdir built the archive path by concatenation, so a
+    tmp_folder without a trailing separator put the ZIP next to the cache
+    directory instead of inside it."""
+    config = ConfigParser()
+    config.add_section("bot")
+    config.set("bot", "ignored_files", "")
+    target = tmp_path / "track.mp3"
+    target.write_bytes(b"audio")
+    result = zipdir([str(target)], str(tmp_path), config, zipname_prefix="album")
+    assert os.path.dirname(result) == str(tmp_path)
+    assert os.path.basename(result).startswith("album_")
+    assert result.endswith(".zip")
+    assert os.path.exists(result)
