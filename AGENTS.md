@@ -124,6 +124,15 @@ Caveats:
 
 Copy `configuration.example.ini` to `configuration.ini` and edit it. `configuration.default.ini` is the fallback for any option not set in `configuration.ini` and serves as the schema reference. Do not change its default values unless explicitly requested; update its comments when needed to keep them aligned with the implementation. The bot validates config keys against `configuration.default.ini` on startup and will refuse to start if unknown keys are found.
 
+## Security notes
+
+Accepted residual risks from the 2026 security remediation (all GitHub CodeQL alerts closed; the full remediation record was removed as obsolete and lives on in git history):
+
+- **SSRF (CWE-918)**: canonical URL bans and bot-owned redirect checks are enforced, but private-network destination blocking is **opt-in** (`url_block_private_networks = True`, with `url_allowed_networks` for trusted CIDRs) to preserve self-hosted streams. yt-dlp and ffmpeg have independent network stacks and can follow redirects or re-resolve DNS; a filtering HTTP proxy is still required for a hard egress boundary and DNS-rebinding protection. Trusted Mumble users remain the threat boundary when the option is disabled.
+- **TLS certificate verification is off by default** (`tls_verify = off`, historic behavior, non-breaking); a loud warning is logged at startup. Opt-in via `[server]` options: `tls_verify = on` (system CA store plus optional `tls_ca_bundle`, hostname check with `tls_server_name` override) or `tls_verify = pin` (SHA-256 fingerprint in `tls_pinned_fingerprint`, fails closed on mismatch).
+- **POSIX delete race**: a leaf renamed over between the delete-open and the unlinkat can still be unlinked instead of the validated inode; the post-unlink fstat detects this and raises instead of failing silently. Closing it fully needs a delete-by-inode primitive Linux does not offer.
+- **Local filesystem races** in general require write access to the music/tmp folders; the bot runs as a single trusted user against those folders.
+
 ## Architecture
 
 ### Startup flow (`src/botamusique/main.py`)
