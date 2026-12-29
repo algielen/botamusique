@@ -11,6 +11,7 @@ import yt_dlp
 from botamusique.constants import load_lang
 from botamusique.media.item import PreparationFailedError, ValidationFailedError
 from botamusique.media.url import URLItem
+from botamusique.media.url_from_playlist import PlaylistURLItem
 
 load_lang("en_US")
 
@@ -859,3 +860,20 @@ def test_foreign_cache_path_self_heals_via_is_ready(tmp_path):
     assert not os.path.exists(restored.path)
     assert restored.is_ready() is False
     assert restored.ready == "validated"
+
+
+def test_playlist_item_from_dict_initializes_pipe_mode():
+    """Regression: PlaylistURLItem.from_dict never set pipe_mode, so a
+    playlist item restored from the database crashed with AttributeError as
+    soon as validate()/prefers_stream() touched the missing attribute."""
+    item = make_item()
+    pl = PlaylistURLItem(
+        "https://soundcloud.com/artist/track", "Title",
+        "https://soundcloud.com/artist/sets/1", "Set",
+        "/tmp/botamusique_test/", item.config, item.settings_db,
+    )
+    restored = PlaylistURLItem.from_dict(
+        pl.to_dict(), "/tmp/botamusique_test/", item.config, item.settings_db
+    )
+    assert restored.pipe_mode is False
+    assert restored.prefers_stream() is False
