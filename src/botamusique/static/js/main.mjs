@@ -498,11 +498,17 @@ function addResultItem(item) {
     request('post', {'add_item_at_once': id});
   });
 
-  item_copy.querySelector('.library-item-trash').addEventListener('click', () => {
-    const id = item_copy.querySelector('.library-item-id').value;
-    request('post', {'delete_item_from_library': id});
-    updateResults(active_page);
-  });
+  // The trash button carries .library-delete, which displayLibraryControls()
+  // removes document-wide (template included) when delete_allowed is false.
+  // Guard against its absence so rendering never aborts for non-admin users.
+  const trash_btn = item_copy.querySelector('.library-item-trash');
+  if (trash_btn) {
+    trash_btn.addEventListener('click', () => {
+      const id = item_copy.querySelector('.library-item-id').value;
+      request('post', {'delete_item_from_library': id});
+      updateResults(active_page);
+    });
+  }
 
   item_copy.querySelector('.library-item-download').addEventListener('click', () => {
     downloadId(item_copy.querySelector('.library-item-id').value);
