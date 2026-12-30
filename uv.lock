@@ -87,7 +87,7 @@ wheels = [
 
 [[package]]
 name = "botamusique"
-version = "8.15.0"
+version = "8.15.1"
 source = { editable = "." }
 dependencies = [
     { name = "audioop-lts" },

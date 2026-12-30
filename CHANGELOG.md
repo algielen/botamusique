@@ -4,7 +4,7 @@ All notable changes to this fork of [azlux/botamusique](https://github.com/azlux
 The fork point is upstream commit `2760a14` (2024-05-14); the first fork release is 8.0.0.
 Versions correspond to the git tags; the current version is aligned with `version` in `pyproject.toml`.
 
-## [Unreleased]
+## [v8.15.1] - 2026-12-30
 
 - **Web UI fix:** the music library rendered empty for web users who are not bot admins (e.g. every `auth_method = password` login unless a `config:` admin entry matches). When `delete_allowed` is false, the UI removed all `.library-delete` buttons document-wide — including the trash button inside the hidden `#library-item` template — and the item renderer then crashed on the missing button (`main.mjs`, `addResultItem`), aborting the entire library render. The renderer now tolerates the absent trash button; deletion stays admin-only on the server.
 
